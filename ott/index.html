@@ -2561,9 +2561,20 @@ function isBlueKey(kc, e) {
   return kc === KEY.BLUE || kc === KEY.BLUE_SAMSUNG || kc === KEY.BLUE_ANDROID || kc === 66 || (e && (e.key === 'Blue' || e.key === 'ColorF3Blue'));
 }
 function isBackKey(kc, e) {
-  if (kc === 461 || kc === 8 || kc === 27 || kc === 10009 || kc === 283 || kc === 88) return true;
+  if (kc === 461 || kc === 8 || kc === 27 || kc === 10009 || kc === 283 || kc === 88 || kc === 166) return true;
+  if (kc === 4 && typeof navigator !== 'undefined' && /Android|BRAVIA|GoogleTV|AFT[A-Z]/i.test(navigator.userAgent || '')) return true;
   if (e && (e.key === 'Back' || e.key === 'GoBack' || e.key === 'Escape' || e.key === 'BrowserBack' || e.key === 'HistoryBack')) return true;
   return false;
+}
+
+function normalizeTvKeyCode(kc, e) {
+  var k = e && e.key ? String(e.key) : '';
+  if (kc === 23 || kc === 29443 || (!kc && (k === 'Enter' || k === 'Select' || k === 'Accept'))) return KEY.ENTER;
+  if (kc === 29460 || (!kc && (k === 'ArrowUp' || k === 'Up'))) return KEY.UP;
+  if (kc === 29461 || (!kc && (k === 'ArrowDown' || k === 'Down'))) return KEY.DOWN;
+  if (!kc && (k === 'ArrowLeft' || k === 'Left')) return KEY.LEFT;
+  if (!kc && (k === 'ArrowRight' || k === 'Right')) return KEY.RIGHT;
+  return kc;
 }
 // Drawer visible de verdad (flag o DOM). El flag solo no basta: openChannelDrawer
 // pone style inline display:block que sobrevive si algo quita la clase sin pasar
@@ -5677,11 +5688,25 @@ function resolveRecentContent() {
   for (var i = 0; i < state.channels.length; i++) {
     var c = state.channels[i];
     if (entry.seriesId && c.isSeries && (c.id === entry.seriesId || (entry.fromAdditions && typeof cleanTitleKey === 'function' && cleanTitleKey(c.name) === cleanTitleKey(entry.name)))) {
+      state.currentGroup = '__all';
+      state.searchQuery = '';
+      var visSeries = (typeof getFilteredChannels === 'function') ? getFilteredChannels() : state.channels;
+      var sPos = 0;
+      for (var vs = 0; vs < visSeries.length; vs++) {
+        if (visSeries[vs] === c) { sPos = vs; break; }
+      }
+      state.currentFocusArea = 'content';
+      state.currentChannelIdx = sPos;
+      state.tileIdx = sPos % PAGE_SIZE;
+      state.currentPage = Math.floor(sPos / PAGE_SIZE);
+      renderTabs();
+      renderChannels();
       if (entry.fromAdditions) {
         openSeriesDetail(c);
         var hasSavedProg = (typeof getSeriesProgress === 'function') ? getSeriesProgress(c.id) : null;
         if (!hasSavedProg && entry.season && c.seasons && c.seasons[entry.season]) {
           state.seriesSelectedSeason = entry.season;
+          state.seriesSeasonIdx = Math.max(0, (c.seasonKeys || []).indexOf(entry.season));
           if (typeof renderSeriesSeasons === 'function') renderSeriesSeasons();
           if (typeof renderSeriesEpisodes === 'function') renderSeriesEpisodes();
           if (typeof updateSeriesFocus === 'function') updateSeriesFocus();
@@ -5757,8 +5782,8 @@ function renderHomeOverview(area) {
     var unreadCnt = getHomeUnreadAdditionsCount(rowInfo.allAdditions);
     var countPill = unreadCnt > 0 ? '<span class="home-switch-count">' + (unreadCnt > 9 ? '9+' : unreadCnt) + '</span>' : '';
     headingHtml = '<div class="home-row-switch">' +
-      '<button type="button" class="home-switch-btn' + (rowInfo.mode === 'recent' ? ' active' : '') + '" id="homeSwitchRecent">Último contenido abierto</button>' +
-      '<button type="button" class="home-switch-btn' + (rowInfo.mode === 'new' ? ' active' : '') + '" id="homeSwitchNew">Recién agregado' + countPill + '</button>' +
+      '<div class="home-switch-btn' + (rowInfo.mode === 'recent' ? ' active' : '') + '" id="homeSwitchRecent">Último contenido abierto</div>' +
+      '<div class="home-switch-btn' + (rowInfo.mode === 'new' ? ' active' : '') + '" id="homeSwitchNew">Recién agregado' + countPill + '</div>' +
       '</div>';
   } else if (rowInfo.mode === 'new') {
     headingHtml = '<h2>Recién agregado</h2>';
@@ -6748,8 +6773,29 @@ function updateMainFocus(shouldScroll) {
     }
   } else if (state.currentFocusArea === 'homeSwitch') {
     targetEl = (state.homeRowMode === 'new') ? $('homeSwitchNew') : $('homeSwitchRecent');
+    if (!targetEl) {
+      var fbRec = $('recentContent0');
+      if (fbRec) {
+        state.currentFocusArea = 'recent';
+        state.recentIdx = 0;
+        targetEl = fbRec;
+      } else {
+        state.currentFocusArea = 'tabs';
+        var fbBarSw = $('bottom-tabs-bar');
+        if (fbBarSw && fbBarSw.children && fbBarSw.children[state.tabIdx || 0]) targetEl = fbBarSw.children[state.tabIdx || 0];
+      }
+    }
   } else if (state.currentFocusArea === 'recent') {
     targetEl = $('recentContent' + (state.recentIdx || 0));
+    if (!targetEl && (state.recentIdx || 0) > 0) {
+      state.recentIdx = 0;
+      targetEl = $('recentContent0');
+    }
+    if (!targetEl) {
+      state.currentFocusArea = 'tabs';
+      var fbBarRec = $('bottom-tabs-bar');
+      if (fbBarRec && fbBarRec.children && fbBarRec.children[state.tabIdx || 0]) targetEl = fbBarRec.children[state.tabIdx || 0];
+    }
   } else if (state.currentFocusArea === 'tabs') {
     var bar = $('bottom-tabs-bar');
     if (bar && bar.children && bar.children[state.tabIdx]) {
@@ -6950,8 +6996,9 @@ function handleMainNav(kc, eObj) {
     } else if (kc === KEY.UP) {
       state.currentFocusArea = 'top';
     } else if (kc === KEY.DOWN || kc === KEY.ENTER) {
+      var swCardsLen = (typeof getHomeActiveCardsCount === 'function') ? getHomeActiveCardsCount() : (state.recentContent || []).length;
       state.currentFocusArea = 'recent';
-      state.recentIdx = 0;
+      state.recentIdx = Math.min(state.recentIdx || 0, Math.max(0, swCardsLen - 1));
       updateMainFocus(false);
       return;
     }
@@ -9887,7 +9934,8 @@ var lastKeyTime = 0;
 
 function onGlobalKeyDown(e) {
   var eObj = e || window.event;
-  var kc = eObj.keyCode || eObj.which || 0;
+  var rawKc = eObj.keyCode || eObj.which || 0;
+  var kc = (typeof normalizeTvKeyCode === 'function') ? normalizeTvKeyCode(rawKc, eObj) : rawKc;
   var now = (new Date()).getTime();
   if (isBackKey(kc, eObj)) {
     if (eObj.preventDefault) eObj.preventDefault();
@@ -9912,7 +9960,7 @@ function onGlobalKeyDown(e) {
   lastKeyCode = kc;
   lastKeyTime = now;
 
-  if (kc >= 37 && kc <= 40) {
+  if ((kc >= 37 && kc <= 40) || kc === KEY.ENTER) {
     try { if (eObj.preventDefault) eObj.preventDefault(); } catch (err1) {}
   }
   if (isBackKey(kc, eObj)) {
