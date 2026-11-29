@@ -432,7 +432,216 @@ async function findById(col, id, projection) {
 }
 
 const isHalloween = (p) => /halloween/i.test((p && p.name) || '') || /halloween/i.test((p && p.badge) || '');
-const PLAYLIST_METADATA_PROJECTION = { _id: 1, name: 1, epgUrl: 1, color: 1, badge: 1, expiresAt: 1, seriesCovers: 1 };
+const RECENT_ADDITIONS_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
+const SERIES_LATEST_WINDOW_MS = 30 * 24 * 60 * 60 * 1000;
+const PLAYLIST_METADATA_PROJECTION = { _id: 1, name: 1, epgUrl: 1, color: 1, badge: 1, expiresAt: 1, seriesCovers: 1, recentAdditions: 1, seriesLatest: 1 };
+
+function summaryStrHash(str) {
+  let hash = 0;
+  for (let i = 0; i < str.length; i++) {
+    hash = ((hash << 5) - hash) + str.charCodeAt(i);
+    hash |= 0;
+  }
+  return Math.abs(hash);
+}
+
+function summaryCleanTitleKey(str) {
+  if (!str) return '';
+  return String(str).toLowerCase().normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/\s*\(\d{4}\).*$/, '')
+    .replace(/\b(?:tr[aá]iler|trailer|serie|series|temporada|season)\b/gi, '')
+    .replace(/[^a-z0-9]/g, '')
+    .trim();
+}
+
+function isSummaryGenericGroup(str) {
+  if (!str) return true;
+  const s = String(str).trim().toLowerCase();
+  return s === 'general' || s === 'todos' || s === '__all' || s === '__fav' ||
+    s === 'canales' || s === 'tv' || s === 'en vivo' || s === 'live' ||
+    s === 'iptv' || s === 'canales en vivo' || s === 'radio';
+}
+
+function extractSummarySeriesFromUrl(url) {
+  try {
+    const clean = String(url || '').split('?')[0].split('#')[0];
+    const parts = clean.split('/');
+    const file = (parts[parts.length - 1] || '').replace(/\.[a-zA-Z0-9]+$/, '');
+    const m = file.match(/^(.*?)(?:[-_.]|(?=\d+x\d+)|(?=[sStT]\d+[eE]?\d+))(?:\d+x\d+|[sStT]\d+[eE]?\d+|\d{2,4})/i);
+    if (m && m[1] && m[1].length > 2) {
+      const s = m[1].replace(/[-_.]+/g, ' ').trim();
+      return s.charAt(0).toUpperCase() + s.slice(1);
+    }
+  } catch (e) {}
+  return '';
+}
+
+function parseSummarySeriesInfo(c) {
+  const name = String((c && c.name) || '').trim();
+  const group = String((c && c.group) || '').trim();
+  const extgrp = String((c && c.extgrp) || '').trim();
+  const url = String((c && c.url) || '');
+  if (!name || !/\d/.test(name)) return null;
+
+  const resolveTitle = (rawPrefix) => {
+    const cleaned = String(rawPrefix || '').replace(/^\[SERIE\]\s*/i, '').replace(/[-_:\s]+$/, '').trim();
+    if (cleaned && cleaned.length > 1) return cleaned;
+    if (extgrp && !isSummaryGenericGroup(extgrp)) return extgrp;
+    if (group && !isSummaryGenericGroup(group)) return group;
+    return extractSummarySeriesFromUrl(url) || 'Serie';
+  };
+
+  let m = /(?:^|[\s\-_:\[\(])([sStT])\s*(\d{1,3})\s*[-_:/xX\s]?\s*(?:[eE]|cap|capitulo|capítulo|ep|episodio)\s*(\d{1,4})\]?\s*[-_:]?\s*(.*)$/i.exec(name);
+  if (m) return { seriesTitle: resolveTitle(name.slice(0, m.index)), season: parseInt(m[2], 10) || 1, episode: parseInt(m[3], 10) || 1 };
+
+  m = /(?:^|[\s\-_:\[\(])(?:Temporada|Season|Temp)\s*(\d{1,3})\s*[-_:/xX\s]?\s*(?:Episodio|Capitulo|Capítulo|Episode|Cap|Ep)\s*(\d{1,4})\s*[-_:]?\s*(.*)$/i.exec(name);
+  if (m) return { seriesTitle: resolveTitle(name.slice(0, m.index)), season: parseInt(m[1], 10) || 1, episode: parseInt(m[2], 10) || 1 };
+
+  m = /(?:^|[\s\-_:\[\(])(\d{1,2})[xX](\d{1,4})\]?\s*[-_:]?\s*(.*)$/.exec(name);
+  if (m && parseInt(m[1], 10) < 60) return { seriesTitle: resolveTitle(name.slice(0, m.index)), season: parseInt(m[1], 10) || 1, episode: parseInt(m[2], 10) || 1 };
+
+  m = /(?:^|[\s\-_:\[\(])(?:Capitulo|Capítulo|Cap\.|Cap|Episodio|Ep\.|Ep)\s*(\d{1,4})\s*[-_:]?\s*(.*)$/i.exec(name);
+  if (m) return { seriesTitle: resolveTitle(name.slice(0, m.index)), season: 1, episode: parseInt(m[1], 10) || 1 };
+
+  m = /(?:^|[\s\-_:\[\(])E\s*(\d{1,4})\s*[-_:]?\s*(.*)$/i.exec(name);
+  if (m) return { seriesTitle: resolveTitle(name.slice(0, m.index)), season: 1, episode: parseInt(m[1], 10) || 1 };
+
+  const sGroup = !isSummaryGenericGroup(extgrp) ? extgrp : (!isSummaryGenericGroup(group) ? group : '');
+  if (sGroup) {
+    const isSeriesGrp = /serie|anime|novela|dorama|drama|kdrama|temporada/i.test(group) || /serie|anime|novela|dorama|drama|kdrama|temporada/i.test(extgrp);
+    if (isSeriesGrp || extgrp) {
+      const m6 = name.match(/^(\d{1,4})\s*[-_.:]\s*(.+)$/);
+      if (m6) return { seriesTitle: sGroup, season: 1, episode: parseInt(m6[1], 10) || 1 };
+      const m7 = name.match(/^([sStT])\s*(\d{1,3})\s*[-_:\s]+(.*)$/i);
+      if (m7) return { seriesTitle: sGroup, season: parseInt(m7[2], 10) || 1, episode: 99 };
+    }
+  }
+  return null;
+}
+
+function summarizePlaylistAdditions(channels, playlistName, nowMs) {
+  const refNow = Number.isFinite(nowMs) ? nowMs : Date.now();
+  const isLiveList = /gplay|premium|sports|en vivo|tv en vivo|\bcanales\b|deportes/i.test(String(playlistName || ''));
+  const movieItems = [];
+  const seriesBuckets = new Map();
+
+  for (const c of (channels || [])) {
+    if (!c || !c.name) continue;
+    if (c.adult || /18\+|adult/i.test(c.group || '') || /18\+|adult/i.test(c.name || '')) continue;
+    if (/tr[aá]iler/i.test(c.name)) continue;
+
+    const sInfo = parseSummarySeriesInfo(c);
+    const addedMs = c.addedAt ? Date.parse(c.addedAt) : NaN;
+    const hasValidAdded = Number.isFinite(addedMs) && addedMs > 0;
+
+    if (sInfo) {
+      const sKey = summaryCleanTitleKey(sInfo.seriesTitle);
+      if (!sKey) continue;
+      let bucket = seriesBuckets.get(sKey);
+      if (!bucket) {
+        bucket = {
+          seriesId: 'series_' + summaryStrHash(sKey),
+          seriesTitle: sInfo.seriesTitle,
+          group: c.group || 'Series',
+          logo: '',
+          maxSeason: 0,
+          maxEpisode: 0,
+          latestAddedMs: 0,
+          recentCount: 0,
+          recentMaxSeason: 0,
+          recentMaxEpisode: 0,
+          recentSeasons: new Set()
+        };
+        seriesBuckets.set(sKey, bucket);
+      }
+      const cover = c.seriesLogo || c.seriesPoster || c.logo || '';
+      if (c.seriesLogo || c.seriesPoster) bucket.logo = c.seriesLogo || c.seriesPoster;
+      else if (!bucket.logo && cover) bucket.logo = cover;
+      if (sInfo.season > bucket.maxSeason || (sInfo.season === bucket.maxSeason && sInfo.episode > bucket.maxEpisode)) {
+        bucket.maxSeason = sInfo.season;
+        bucket.maxEpisode = sInfo.episode;
+      }
+      if (hasValidAdded) {
+        if (addedMs > bucket.latestAddedMs) bucket.latestAddedMs = addedMs;
+        if ((refNow - addedMs) <= RECENT_ADDITIONS_WINDOW_MS) {
+          bucket.recentCount++;
+          bucket.recentSeasons.add(sInfo.season);
+          if (sInfo.season > bucket.recentMaxSeason || (sInfo.season === bucket.recentMaxSeason && sInfo.episode > bucket.recentMaxEpisode)) {
+            bucket.recentMaxSeason = sInfo.season;
+            bucket.recentMaxEpisode = sInfo.episode;
+          }
+        }
+      }
+    } else if (hasValidAdded && (refNow - addedMs) <= RECENT_ADDITIONS_WINDOW_MS) {
+      if (isLiveList && !/\.(?:mp4|mkv|avi|mov)(?:$|[?#])/i.test(String(c.url || ''))) continue;
+      const is4k = /\b4\s*k\b|\buhd\b/i.test(c.name + ' ' + (c.group || '') + ' ' + String(playlistName || ''));
+      movieItems.push({
+        _ts: addedMs,
+        kind: 'movie',
+        id: c.id || '',
+        name: c.name,
+        title: c.name,
+        group: c.group || '',
+        url: c.url || '',
+        logo: c.logo || c.seriesPoster || c.seriesLogo || '',
+        badge: is4k ? '4K' : 'NUEVO',
+        addedAt: new Date(addedMs).toISOString()
+      });
+    }
+  }
+
+  const combined = movieItems.slice();
+  const seriesLatest = [];
+  for (const b of seriesBuckets.values()) {
+    if (b.latestAddedMs > 0 && (refNow - b.latestAddedMs) <= SERIES_LATEST_WINDOW_MS) {
+      seriesLatest.push({
+        id: b.seriesId,
+        title: b.seriesTitle,
+        s: b.maxSeason || 1,
+        e: b.maxEpisode || 1,
+        addedAt: new Date(b.latestAddedMs).toISOString(),
+        _ts: b.latestAddedMs
+      });
+    }
+    if (b.recentCount > 0) {
+      let title = b.seriesTitle;
+      let badge = 'NUEVO EP.';
+      if (b.recentCount === 1) {
+        title = `${b.seriesTitle} · ${b.recentMaxSeason}×${b.recentMaxEpisode}`;
+        badge = 'NUEVO EP.';
+      } else if (b.recentSeasons.size === 1) {
+        title = `${b.seriesTitle} · T${b.recentMaxSeason} (+${b.recentCount} eps)`;
+        badge = b.recentCount >= 6 ? 'TEMPORADA' : `+${b.recentCount} EPS`;
+      } else {
+        title = `${b.seriesTitle} (+${b.recentCount} eps)`;
+        badge = 'TEMPORADA';
+      }
+      combined.push({
+        _ts: b.latestAddedMs,
+        kind: 'series',
+        seriesId: b.seriesId,
+        name: b.seriesTitle,
+        title,
+        group: b.group,
+        logo: b.logo,
+        season: b.recentMaxSeason || 1,
+        episode: b.recentMaxEpisode || 1,
+        addedCount: b.recentCount,
+        badge,
+        addedAt: new Date(b.latestAddedMs).toISOString()
+      });
+    }
+  }
+
+  combined.sort((a, b) => b._ts - a._ts);
+  seriesLatest.sort((a, b) => b._ts - a._ts);
+
+  return {
+    recentAdditions: combined.slice(0, 10).map(({ _ts, ...rest }) => rest),
+    seriesLatest: seriesLatest.slice(0, 60).map(({ _ts, ...rest }) => rest)
+  };
+}
 const playlistContentCache = new Map();
 const CONTENT_CACHE_LIMIT = 64 * 1024 * 1024;
 let contentCacheBytes = 0;
@@ -494,6 +703,25 @@ const pub = (p) => {
       }
     } catch (eCov) {}
   }
+  const nowMs = Date.now();
+  let rawRecent = Array.isArray(p.recentAdditions) ? p.recentAdditions : null;
+  let rawSeriesLatest = Array.isArray(p.seriesLatest) ? p.seriesLatest : null;
+  if ((!rawRecent || !rawSeriesLatest) && p.customM3u && typeof p.customM3u === 'string' && p.customM3u.length < 500000) {
+    try {
+      const parsed = parseM3uText(p.customM3u);
+      const summary = summarizePlaylistAdditions(parsed && parsed.channels, p.name, nowMs);
+      if (!rawRecent) rawRecent = summary.recentAdditions;
+      if (!rawSeriesLatest) rawSeriesLatest = summary.seriesLatest;
+    } catch (eRec) {}
+  }
+  const recentAdditions = (rawRecent || []).filter((item) => {
+    const t = item && item.addedAt ? Date.parse(item.addedAt) : NaN;
+    return Number.isFinite(t) && (nowMs - t) <= RECENT_ADDITIONS_WINDOW_MS;
+  });
+  const seriesLatest = (rawSeriesLatest || []).filter((item) => {
+    const t = item && item.addedAt ? Date.parse(item.addedAt) : NaN;
+    return Number.isFinite(t) && (nowMs - t) <= SERIES_LATEST_WINDOW_MS;
+  });
   return {
     id: String(p._id),
     name: String(p.name || ''),
@@ -503,8 +731,30 @@ const pub = (p) => {
     expiresAt: normalizeExpires(p.expiresAt),
     expired: playlistExpired(p),
     seriesCovers,
+    recentAdditions,
+    seriesLatest,
   };
 };
+
+async function ensurePlaylistRecentMetadata(cols, pls, devPls) {
+  if (!cols || !cols.playlists || !Array.isArray(pls)) return;
+  const assignedIds = new Set((devPls || []).map(String));
+  for (const p of pls) {
+    if (!p || !assignedIds.has(String(p._id)) || playlistExpired(p)) continue;
+    if (Array.isArray(p.recentAdditions) && Array.isArray(p.seriesLatest)) continue;
+    try {
+      const full = await findById(cols.playlists, p._id, { _id: 1, name: 1, customM3u: 1 });
+      const parsed = full && full.customM3u ? parseM3uText(full.customM3u) : { channels: [] };
+      const summary = summarizePlaylistAdditions(parsed.channels, p.name || (full && full.name) || '');
+      p.recentAdditions = summary.recentAdditions;
+      p.seriesLatest = summary.seriesLatest;
+      await cols.playlists.updateOne({ _id: p._id }, { $set: { recentAdditions: summary.recentAdditions, seriesLatest: summary.seriesLatest } });
+    } catch (eMeta) {
+      p.recentAdditions = p.recentAdditions || [];
+      p.seriesLatest = p.seriesLatest || [];
+    }
+  }
+}
 
 function buildAssignedPlaylists(pls, devPls) {
   const ids = (devPls || []).map(String);
@@ -520,6 +770,8 @@ function buildAssignedPlaylists(pls, devPls) {
       expiresAt: '',
       expired: false,
       seriesCovers: [],
+      recentAdditions: [],
+      seriesLatest: [],
     });
   }
   return mine;
@@ -806,6 +1058,7 @@ async function handle(req, res, pathname, query, body) {
     const dev = await findById(cols.devices, devId);
     const pls = await cols.playlists.find({}, PLAYLIST_METADATA_PROJECTION);
     const devPls = (dev && dev.playlists ? dev.playlists : []).map(String);
+    await ensurePlaylistRecentMetadata(cols, pls, devPls);
     const mine = buildAssignedPlaylists(pls, devPls);
     return json(res, 200, { ok: true, device: { id: dev._id, name: dev.name }, playlists: mine,
       paymentDueDate: dev.paymentDueDate || '', subscription: await deviceSubscription(cols, dev, user), serverDate: require('./payment-ledger').limaDate() });
@@ -837,6 +1090,7 @@ async function handle(req, res, pathname, query, body) {
       await a.cols.devices.updateOne({ _id: a.dev._id }, { $set: { lastSeen: store.nowIso() } });
     }
     const pls = await a.cols.playlists.find({}, PLAYLIST_METADATA_PROJECTION);
+    await ensurePlaylistRecentMetadata(a.cols, pls, devPls);
     const mine = buildAssignedPlaylists(pls, devPls);
     const resp = { ok: true, playlists: mine, paymentDueDate: a.dev.paymentDueDate || '', subscription: await deviceSubscription(a.cols, a.dev, a.user),
       serverDate: require('./payment-ledger').limaDate() };
@@ -1520,8 +1774,10 @@ function fetchWithRedirects(targetUrl, options, maxRedirects, callback) {
       const filter = { _id: pl._id };
       if (pl.customM3u != null) filter.customM3u = pl.customM3u;
       else if (cols.mode === 'mongo') filter.customM3u = { $exists: false };
+      const artSummary = summarizePlaylistAdditions(parseM3uText(patched.text).channels, pl.name);
       const result = await cols.playlists.updateOne(filter, { $set: {
         customM3u: patched.text, artworkBackup: pl.artworkBackup || text,
+        recentAdditions: artSummary.recentAdditions, seriesLatest: artSummary.seriesLatest,
         updatedAt: store.nowIso()
       } });
       if (!result.matchedCount) return json(res, 409, { ok: false, error: 'Edición simultánea; vuelve a cargar la lista' });
@@ -1538,7 +1794,12 @@ function fetchWithRedirects(targetUrl, options, maxRedirects, callback) {
       if (!incoming.length) return json(res, 400, { ok: false, error: 'La fuente no contiene canales válidos; no se modificó la lista' });
       const merged = mergePlaylistSource(parseM3uText(pl.customM3u || source).channels, incoming);
       const text = serializeChannelsToM3u(merged.channels);
-      await cols.playlists.updateOne({ _id: pl._id }, { $set: { customM3u: text, count: merged.channels.length, updatedAt: store.nowIso() } });
+      const syncSummary = summarizePlaylistAdditions(merged.channels, pl.name);
+      await cols.playlists.updateOne({ _id: pl._id }, { $set: {
+        customM3u: text, count: merged.channels.length,
+        recentAdditions: syncSummary.recentAdditions, seriesLatest: syncSummary.seriesLatest,
+        updatedAt: store.nowIso()
+      } });
       const parsed = parseM3uText(text);
       return json(res, 200, { ok: true, channels: parsed.channels, groups: parsed.groups, added: merged.added, updated: merged.updated });
     }
@@ -1582,7 +1843,12 @@ function fetchWithRedirects(targetUrl, options, maxRedirects, callback) {
         ch.addedAt = old ? old.addedAt || '' : addedNow;
       }
       const m3uText = serializeChannelsToM3u(body.channels);
-      await cols.playlists.updateOne({ _id: String(body.id) }, { $set: { customM3u: m3uText, count: body.channels.length, updatedAt: store.nowIso() } });
+      const saveSummary = summarizePlaylistAdditions(body.channels, prevPl && prevPl.name);
+      await cols.playlists.updateOne({ _id: String(body.id) }, { $set: {
+        customM3u: m3uText, count: body.channels.length,
+        recentAdditions: saveSummary.recentAdditions, seriesLatest: saveSummary.seriesLatest,
+        updatedAt: store.nowIso()
+      } });
       return json(res, 200, { ok: true, count: body.channels.length });
     }
 
@@ -1941,4 +2207,4 @@ function handleStream(req, res, query) {
   clientReq.end();
 }
 
-module.exports = { handle, handleStream, isAdminRequest, isBlockedInternalUrl, normalizeColor, normalizeBadge, normalizeExpires, playlistExpired, HALLOWEEN_ORANGE };
+module.exports = { handle, handleStream, isAdminRequest, isBlockedInternalUrl, normalizeColor, normalizeBadge, normalizeExpires, playlistExpired, summarizePlaylistAdditions, HALLOWEEN_ORANGE };
