@@ -380,6 +380,21 @@ body.theme-classic .tile.focused { border-color: #ff8800 !important; box-shadow:
 .tab-new-badge { display: inline-block; vertical-align: middle; font-size: 11px; font-weight: bold; letter-spacing: 0.4px; background: #ffcc00; color: #10151b; border-radius: 3px; padding: 1px 5px; margin-left: 7px; line-height: 15px; }
 .tile-new-ep-badge { position: absolute; top: 3px; right: 4px; font-size: 10px; font-weight: 900; color: #ffffff; background: #1f8f3a; border: 1px solid #ffffff; padding: 1px 5px; border-radius: 2px; letter-spacing: 0.4px; z-index: 4; }
 .tile-added-badge { position: absolute; top: 3px; right: 4px; font-size: 10px; font-weight: 900; color: #10151b; background: #ffcc00; padding: 1px 5px; border-radius: 2px; letter-spacing: 0.4px; z-index: 4; }
+.tile-locked-badge { position: absolute; top: 3px; right: 4px; font-size: 10px; font-weight: 900; color: #ffcc00; background: #260916; border: 1px solid #ffcc00; padding: 1px 5px; border-radius: 2px; letter-spacing: 0.4px; z-index: 4; }
+.tile-progress-track { position: absolute; left: 0; right: 0; bottom: 0; height: 4px; background: rgba(0, 0, 0, 0.78); z-index: 4; overflow: hidden; }
+.tile-progress-fill { height: 100%; background: #ffcc00; }
+.tile-time-pill { position: absolute; right: 4px; bottom: 7px; font-size: 10px; font-weight: bold; color: #ffffff; background: rgba(12, 6, 10, 0.88); border: 1px solid rgba(255, 255, 255, 0.22); padding: 1px 5px; border-radius: 2px; z-index: 4; }
+.tile-watched-pill { position: absolute; right: 4px; bottom: 7px; font-size: 9.5px; font-weight: 900; color: #ffffff; background: #1f8f3a; padding: 1px 5px; border-radius: 2px; z-index: 4; }
+.series-ep-tile { position: relative; overflow: hidden; }
+#upgrade-modal { display: none; position: fixed; top: 0; left: 0; width: 100%; height: 100%; z-index: 9998; background: rgba(10, 4, 8, 0.90); text-align: center; }
+.upgrade-card { display: inline-block; width: 580px; max-width: 88%; margin-top: 16vh; padding: 28px 32px; background: #1d0812; border: 2px solid #9c284e; border-radius: 8px; text-align: left; box-sizing: border-box; }
+.upgrade-eyebrow { font-size: 13px; font-weight: bold; letter-spacing: 2px; color: #ffcc00; margin-bottom: 6px; }
+.upgrade-title { font-size: 28px; font-weight: bold; color: #ffffff; margin: 0 0 8px 0; line-height: 1.25; }
+.upgrade-cat { display: inline-block; padding: 3px 10px; font-size: 14px; font-weight: bold; color: #fff0c9; background: #3b1224; border: 1px solid #9c284e; border-radius: 4px; margin-bottom: 14px; }
+.upgrade-desc { font-size: 18px; color: #e2d1d8; line-height: 1.45; margin: 0 0 22px 0; }
+.upgrade-actions { white-space: nowrap; }
+.upgrade-btn { display: inline-block; vertical-align: middle; margin-right: 14px; padding: 10px 22px; font-size: 18px; font-weight: bold; color: #ffffff; background: #2c101d; border: 2px solid #5c223b; border-radius: 5px; cursor: pointer; }
+.upgrade-btn.focused { background: #ffcc00 !important; color: #10151b !important; border-color: #ffffff !important; outline: 2px solid #ffcc00 !important; }
 .pl-special-dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; background: #ff6a00; margin-right: 8px; vertical-align: middle; }
 
 /* Barra inferior de pestañas trapezoidales (Fotos 1 y 2) */
@@ -2171,6 +2186,20 @@ body.smart-tv #player-music-yt-container { width:200px !important; height:200px 
     </div>
   </div>
 
+  <!-- MODAL DE MEJORA DE PLAN (VITRINA DE ESTRENOS) -->
+  <div id="upgrade-modal">
+    <div class="upgrade-card">
+      <div class="upgrade-eyebrow">ESTRENO DISPONIBLE EN PLAN SUPERIOR</div>
+      <div class="upgrade-title" id="upgradeModalTitle">Título</div>
+      <div class="upgrade-cat" id="upgradeModalCat">Categoría · Plan Cinéfilo / Premium VIP</div>
+      <p class="upgrade-desc" id="upgradeModalDesc">Este título forma parte de nuestro catálogo ampliado. Comunícate con TeamG Play para mejorar tu plan y activarlo al instante en tu TV.</p>
+      <div class="upgrade-actions">
+        <div class="upgrade-btn focused" id="btnUpgradeTrailer">Ver tráiler</div>
+        <div class="upgrade-btn" id="btnUpgradeClose">Volver al inicio</div>
+      </div>
+    </div>
+  </div>
+
   <!-- PANTALLA: DISPOSITIVO (Foto 4) -->
   <div id="view-device">
     <div class="dev-card" id="devCard">
@@ -2777,7 +2806,9 @@ function applyTheme(themeId) {
   css += rule(['#toast','.opt-btn-action'], 'border-color:' + palette.accent + '!important;');
   css += rule(['.opt-btn-action'], 'background:' + palette.focus + '!important;');
   css += rule(['.tile-item.focused'], 'outline:3px solid ' + palette.accent + '!important;outline-offset:-3px;');
-  css += rule(['.round-icon-btn.focused','.round-icon-btn:hover','.kb-key.focused','.kb-spec-key.focused','.kb-btn-back.focused','.series-btn-primary','.player-control-btn.focused','.player-hud-btn.focused','.player-tab-drawer-btn.focused','.home-switch-count','.tile-added-badge','.tab-new-badge'], 'background:' + palette.accent + '!important;color:#10151b!important;border-color:' + palette.accent + '!important;');
+  css += rule(['.round-icon-btn.focused','.round-icon-btn:hover','.kb-key.focused','.kb-spec-key.focused','.kb-btn-back.focused','.series-btn-primary','.player-control-btn.focused','.player-hud-btn.focused','.player-tab-drawer-btn.focused','.home-switch-count','.tile-added-badge','.tab-new-badge','.upgrade-btn.focused'], 'background:' + palette.accent + '!important;color:#10151b!important;border-color:' + palette.accent + '!important;');
+  css += rule(['.tile-progress-fill'], 'background:' + palette.accent + '!important;');
+  css += rule(['.upgrade-card'], 'background:' + palette.surface + '!important;border-color:' + palette.accent + '!important;');
   css += rule(['.round-icon-btn.focused svg','.round-icon-btn:hover svg','.series-btn-primary svg'], 'stroke:#10151b!important;');
   css += rule(['.round-icon-btn.focused svg polygon','.round-icon-btn:hover svg polygon'], 'fill:#10151b!important;');
   css += rule(['.home-eyebrow','.series-ep-num','.drawer-num','.home-preview-placeholder'], 'color:' + palette.accent + '!important;');
@@ -3770,6 +3801,7 @@ function startActivationPolling() {
 
         setTimeout(function() {
           closeOptions();
+          state.showcaseAdditions = res.showcaseAdditions || [];
           if (res.playlists && res.playlists.length > 0) {
             state.playlists = res.playlists;
             if (state.playlists.length === 1) {
@@ -3973,6 +4005,7 @@ function doSaveAndLogin() {
       state.paymentDueDate = res2.paymentDueDate || '';
       state.paymentServerDate = res2.serverDate || '';
       state.subscription = res2.subscription || null;
+      state.showcaseAdditions = (res2 && res2.showcaseAdditions) || [];
       saveStorage();
       if (res2 && res2.playlists && res2.playlists.length > 0) {
         state.playlists = res2.playlists;
@@ -4015,6 +4048,7 @@ function fetchFeed(forceFresh) {
       state.paymentServerDate = res.serverDate || '';
         state.subscription = res.subscription || null;
       state.playlists = res.playlists || [];
+      state.showcaseAdditions = res.showcaseAdditions || [];
       state._playlistCache = {};
       if (forceFresh) {
         state._forceFreshPlaylists = {};
@@ -4651,6 +4685,10 @@ function openSeriesDetail(s) {
   // Comprobar progreso guardado
   var resumeLabel = $('seriesResumeLabel');
   var saved = getSeriesProgress(s.id);
+  if (saved && saved.season && s.seasons && s.seasons[saved.season]) {
+    state.seriesSelectedSeason = saved.season;
+    state.seriesSeasonIdx = Math.max(0, (s.seasonKeys || []).indexOf(saved.season));
+  }
   if (saved && saved.episode) {
     resumeLabel.textContent = 'Continuar viendo T' + (saved.season || 1) + ':E' + saved.episode;
     state._seriesResumeEp = saved;
@@ -4658,6 +4696,9 @@ function openSeriesDetail(s) {
     var firstEp = s.episodes && s.episodes.length > 0 ? s.episodes[0] : null;
     resumeLabel.textContent = firstEp ? ('Reproducir T' + (firstEp.season || 1) + ':E' + (firstEp.episode || 1)) : (s.trailerUrl ? 'Ver tráiler' : 'Próximamente');
     state._seriesResumeEp = firstEp;
+  }
+  if (typeof refreshSeriesResumeButton === 'function') {
+    refreshSeriesResumeButton(s);
   }
 
   var btnResume = $('btnSeriesResume');
@@ -4839,9 +4880,19 @@ function renderSeriesEpisodes() {
     var ep = epList[i];
     var tile = document.createElement('div');
     tile.className = 'series-ep-tile';
+    var epProg = (typeof getVodProgress === 'function') ? getVodProgress(ep, s) : null;
     var epNumStr = 'T' + (ep.season || 1) + ' : E' + (ep.episode || (i + 1));
+    if (epProg && epProg.done) {
+      epNumStr += ' · VISTO';
+    } else if (epProg && epProg.pos >= 15 && typeof formatShortTime === 'function') {
+      epNumStr += ' · ' + formatShortTime(epProg.pos);
+    }
+    var epBarHtml = (epProg && epProg.pct > 0)
+      ? ('<div class="tile-progress-track"><div class="tile-progress-fill" style="width:' + Math.min(100, Math.max(4, epProg.pct)) + '%;"></div></div>')
+      : '';
     tile.innerHTML = '<div class="series-ep-num">' + escapeHtml(epNumStr) + '</div>' +
-      '<div class="series-ep-name notranslate" translate="no">' + escapeHtml(ep.episodeTitle || ep.name) + '</div>';
+      '<div class="series-ep-name notranslate" translate="no">' + escapeHtml(ep.episodeTitle || ep.name) + '</div>' +
+      epBarHtml;
     tile.onclick = (function(targetEp) {
       return function() {
         playSeriesEpisode(s, targetEp);
@@ -5716,6 +5767,12 @@ function resolveRecentContent() {
       for (var j = 0; j < c.episodes.length; j++) {
         var ep = c.episodes[j];
         if (ep.season === entry.season && ep.episode === entry.episode) {
+          if (typeof getVodProgress === 'function') {
+            var rEpProg = getVodProgress(ep, c);
+            if (rEpProg && rEpProg.done && c.episodes[j + 1]) {
+              ep = c.episodes[j + 1];
+            }
+          }
           openSeriesDetail(c);
           playSeriesEpisode(c, ep);
           return;
@@ -5745,18 +5802,35 @@ function renderHomeOverview(area) {
       ? (it.title || it.name || '')
       : (it.title + (it.seriesId ? ' · ' + it.season + '×' + it.episode : ''));
     var cardBadgeHtml = '';
+    var progHtml = '';
     if (rowInfo.mode === 'new') {
-      var bText = String(it.badge || 'NUEVO');
-      cardBadgeHtml = '<div class="tile-added-badge">' + escapeHtml(bText) + '</div>';
-    } else if (it.seriesId) {
-      var epBadge = getRecentCardNewEpBadge(it);
-      if (epBadge) cardBadgeHtml = '<div class="tile-new-ep-badge">' + escapeHtml(epBadge) + '</div>';
+      if (it.locked) {
+        cardBadgeHtml = '<div class="tile-locked-badge">PLAN VIP</div>';
+      } else {
+        var bText = String(it.badge || 'NUEVO');
+        cardBadgeHtml = '<div class="tile-added-badge">' + escapeHtml(bText) + '</div>';
+      }
+    } else {
+      if (it.seriesId) {
+        var epBadge = getRecentCardNewEpBadge(it);
+        if (epBadge) cardBadgeHtml = '<div class="tile-new-ep-badge">' + escapeHtml(epBadge) + '</div>';
+      }
+      if (typeof getVodProgressForHomeItem === 'function') {
+        var hp = getVodProgressForHomeItem(it);
+        if (hp && hp.pct > 0) {
+          var pillHtml = hp.done
+            ? '<div class="tile-watched-pill">VISTO</div>'
+            : ((hp.pos >= 15 && typeof formatShortTime === 'function') ? '<div class="tile-time-pill">' + escapeHtml(formatShortTime(hp.pos)) + '</div>' : '');
+          progHtml = pillHtml + '<div class="tile-progress-track"><div class="tile-progress-fill" style="width:' + Math.min(100, Math.max(4, hp.pct)) + '%;"></div></div>';
+        }
+      }
     }
     cards += '<div class="tile-item home-preview-card" id="recentContent' + i + '">' +
       '<div class="tile-thumb">' +
       '<div class="tile-num">' + (i + 1) + '</div>' +
       cardBadgeHtml +
       (src ? '<img src="' + escapeHtml(src) + '" onload="fitChannelImage(this)" onerror="this.style.display=\'none\';" />' : '<div class="home-preview-placeholder">TV</div>') +
+      progHtml +
       '</div>' +
       '<div class="tile-title" title="' + escapeHtml(label) + '"><span class="tile-title-text">' + escapeHtml(label) + '</span></div>' +
       '</div>';
@@ -5823,6 +5897,7 @@ function collectHomeAdditions() {
   var maxAgeMs = 7 * 86400000;
   var perPlaylist = [];
   var seenGlobal = {};
+  var seenTitles = {};
 
   for (var p = 0; p < vpls.length; p++) {
     var pl = vpls[p];
@@ -5836,8 +5911,11 @@ function collectHomeAdditions() {
       var dedupKey = String(raw.seriesId || raw.url || ((raw.group || '') + '|' + (raw.name || raw.title))).toLowerCase();
       if (seenGlobal[dedupKey]) continue;
       seenGlobal[dedupKey] = true;
+      var tKey = typeof cleanTitleKey === 'function' ? cleanTitleKey(raw.title || raw.name || '') : String(raw.title || raw.name || '').toLowerCase().trim();
+      if (tKey) seenTitles[tKey] = true;
       var copy = {
         playlistId: pl.id,
+        playlistName: pl.name || '',
         id: raw.id || '',
         url: raw.url || '',
         group: raw.group || '',
@@ -5849,6 +5927,7 @@ function collectHomeAdditions() {
         episode: raw.episode || 0,
         badge: raw.badge || 'NUEVO',
         addedAt: raw.addedAt || '',
+        locked: false,
         _addedMs: ts
       };
       bucket.push(copy);
@@ -5857,6 +5936,53 @@ function collectHomeAdditions() {
     if (bucket.length > 0) {
       bucket.sort(function(a, b) { return b._addedMs - a._addedMs; });
       perPlaylist.push({ topMs: bucket[0]._addedMs, items: bucket });
+    }
+  }
+
+  var showcaseRaw = (state && state.showcaseAdditions) || [];
+  var showcaseByPl = {};
+  var showcasePlOrder = [];
+  for (var sc = 0; sc < showcaseRaw.length; sc++) {
+    var sRaw = showcaseRaw[sc];
+    if (!sRaw || !(sRaw.title || sRaw.name)) continue;
+    var sTs = sRaw.addedAt ? Date.parse(sRaw.addedAt) : 0;
+    if (!sTs || !isFinite(sTs) || (nowMs - sTs) > maxAgeMs) continue;
+    var sTitleKey = typeof cleanTitleKey === 'function' ? cleanTitleKey(sRaw.title || sRaw.name || '') : String(sRaw.title || sRaw.name || '').toLowerCase().trim();
+    if (sTitleKey && seenTitles[sTitleKey]) continue;
+    var sDedup = String(sRaw.seriesId || ((sRaw.group || '') + '|' + (sRaw.name || sRaw.title))).toLowerCase();
+    if (seenGlobal[sDedup]) continue;
+    seenGlobal[sDedup] = true;
+    if (sTitleKey) seenTitles[sTitleKey] = true;
+    var sPlId = sRaw.playlistId || '__showcase';
+    var sCopy = {
+      playlistId: sPlId,
+      playlistName: sRaw.playlistName || 'Plan Superior',
+      id: sRaw.id || '',
+      url: '',
+      group: sRaw.group || '',
+      name: sRaw.name || sRaw.title || '',
+      title: sRaw.title || sRaw.name || '',
+      logo: sRaw.logo || '',
+      seriesId: sRaw.seriesId || '',
+      season: sRaw.season || 0,
+      episode: sRaw.episode || 0,
+      badge: 'PLAN VIP',
+      addedAt: sRaw.addedAt || '',
+      locked: true,
+      _addedMs: sTs
+    };
+    if (!showcaseByPl[sPlId]) {
+      showcaseByPl[sPlId] = [];
+      showcasePlOrder.push(sPlId);
+    }
+    showcaseByPl[sPlId].push(sCopy);
+    all.push(sCopy);
+  }
+  for (var sp = 0; sp < showcasePlOrder.length; sp++) {
+    var spItems = showcaseByPl[showcasePlOrder[sp]];
+    if (spItems && spItems.length > 0) {
+      spItems.sort(function(a, b) { return b._addedMs - a._addedMs; });
+      perPlaylist.push({ topMs: spItems[0]._addedMs, items: spItems });
     }
   }
 
@@ -6074,6 +6200,10 @@ function openHomeCard(idx) {
   var item = rowInfo.addedItems[idx];
   if (!item) return;
   markHomeAdditionsSeen();
+  if (item.locked) {
+    openUpgradeModal(item);
+    return;
+  }
   var entry = {
     playlistId: item.playlistId,
     id: item.id || '',
@@ -6096,6 +6226,93 @@ function openHomeCard(idx) {
     }
   }
   if (typeof showToast === 'function') showToast('Esta categoría ya no está disponible.');
+}
+
+function openUpgradeModal(item) {
+  if (!item) return;
+  state.upgradeItem = item;
+  state.upgradeBtnIdx = 0;
+  state.screen = 'upgrade';
+  var tEl = $('upgradeModalTitle');
+  if (tEl) tEl.textContent = item.title || item.name || 'Contenido exclusivo';
+  var cEl = $('upgradeModalCat');
+  if (cEl) cEl.textContent = 'Categoría: ' + (item.playlistName || 'Catálogo VIP') + ' · Plan Cinéfilo / Premium VIP';
+  var dEl = $('upgradeModalDesc');
+  if (dEl) {
+    dEl.textContent = 'Este título pertenece a ' + (item.playlistName || 'una categoría superior') + '. Mejora tu plan actual para reproducir este estreno y desbloquear todo el catálogo Cinéfilo y VIP.';
+  }
+  var btnTr = $('btnUpgradeTrailer');
+  if (btnTr) {
+    btnTr.onclick = function() {
+      var uItem = state.upgradeItem;
+      closeUpgradeModal(true);
+      state.currentSeries = null;
+      if (uItem && typeof openTrailerModal === 'function') {
+        openTrailerModal(uItem.title || uItem.name || '', '');
+      }
+    };
+  }
+  var btnCl = $('btnUpgradeClose');
+  if (btnCl) {
+    btnCl.onclick = function() {
+      closeUpgradeModal(false);
+    };
+  }
+  var modal = $('upgrade-modal');
+  if (modal) modal.style.display = 'block';
+  updateUpgradeModalFocus();
+}
+
+function closeUpgradeModal(silent) {
+  var modal = $('upgrade-modal');
+  if (modal) modal.style.display = 'none';
+  state.upgradeItem = null;
+  state.screen = 'playlists';
+  if (!silent && typeof updateMainFocus === 'function') {
+    updateMainFocus(false);
+  }
+}
+
+function updateUpgradeModalFocus() {
+  var b0 = $('btnUpgradeTrailer');
+  var b1 = $('btnUpgradeClose');
+  if (b0 && b0.classList) {
+    if (state.upgradeBtnIdx === 0) b0.classList.add('focused');
+    else b0.classList.remove('focused');
+  }
+  if (b1 && b1.classList) {
+    if (state.upgradeBtnIdx === 1) b1.classList.add('focused');
+    else b1.classList.remove('focused');
+  }
+}
+
+function handleUpgradeModalNav(kc, eObj) {
+  if (typeof isBackKey === 'function' && isBackKey(kc, eObj)) {
+    closeUpgradeModal(false);
+    return;
+  }
+  if (kc === KEY.ESCAPE) {
+    closeUpgradeModal(false);
+    return;
+  }
+  if (kc === KEY.LEFT || kc === KEY.UP) {
+    state.upgradeBtnIdx = 0;
+    updateUpgradeModalFocus();
+    return;
+  }
+  if (kc === KEY.RIGHT || kc === KEY.DOWN) {
+    state.upgradeBtnIdx = 1;
+    updateUpgradeModalFocus();
+    return;
+  }
+  if (kc === KEY.ENTER) {
+    var targetBtn = state.upgradeBtnIdx === 1 ? $('btnUpgradeClose') : $('btnUpgradeTrailer');
+    if (targetBtn && typeof targetBtn.onclick === 'function') {
+      targetBtn.onclick();
+    } else if (targetBtn && typeof targetBtn.click === 'function') {
+      targetBtn.click();
+    }
+  }
 }
 
 function homeRenewalNotice() {
@@ -6658,9 +6875,20 @@ function renderChannels() {
       ? (legacyMusicGrid ? '<img data-music-src="' + escapeHtml(logoSrc) + '" />' : '<img src="' + escapeHtml(logoSrc) + '" decoding="async" onload="fitChannelImage(this)" onerror="this.style.display=\'none\';" />')
       : fallbackSvg;
 
+    var mvProgHtml = '';
+    if (!c.isSeries && !isMusicCatalog && typeof getVodProgress === 'function') {
+      var mvProg = getVodProgress(c, null);
+      if (mvProg && mvProg.pct > 0) {
+        var mvPill = mvProg.done
+          ? '<div class="tile-watched-pill">VISTO</div>'
+          : ((mvProg.pos >= 15 && typeof formatShortTime === 'function') ? '<div class="tile-time-pill">' + escapeHtml(formatShortTime(mvProg.pos)) + '</div>' : '');
+        mvProgHtml = mvPill + '<div class="tile-progress-track"><div class="tile-progress-fill" style="width:' + Math.min(100, Math.max(4, mvProg.pct)) + '%;"></div></div>';
+      }
+    }
+
     tile.innerHTML = '<div class="tile-thumb">' +
       '<div class="tile-num">' + (globalIdx + 1) + '</div>' +
-      favHtml + seriesBadge + badge4k + thumbContent +
+      favHtml + seriesBadge + badge4k + thumbContent + mvProgHtml +
       '</div>' +
       '<div class="tile-title" title="' + escapeHtml(c.name) + '"><span class="tile-title-text">' + escapeHtml(c.name) + '</span></div>';
       
@@ -6881,6 +7109,10 @@ function goBackAction() {
   }
   if (state.screen === 'trailer') {
     closeTrailerModal();
+    return;
+  }
+  if (state.screen === 'upgrade') {
+    if (typeof closeUpgradeModal === 'function') closeUpgradeModal(false);
     return;
   }
   if (state.screen === 'keyboard') {
@@ -7598,6 +7830,9 @@ function advanceVodContent() {
   if (state._advancingVod) return;
   state._advancingVod = true;
   setTimeout(function() { state._advancingVod = false; }, 2000);
+  if (typeof markVodCompleted === 'function' && state.recoveryItem) {
+    markVodCompleted(state.recoveryItem, state.currentSeries);
+  }
   var isSeries = !!(state.activeSeriesEpisodes && state.activeSeriesEpisodes.length > 0);
   var list = isSeries ? state.activeSeriesEpisodes : (typeof getFilteredChannels === 'function' ? getFilteredChannels() : state.channels);
   if (!list || list.length === 0) {
@@ -8014,6 +8249,15 @@ function startPlaybackTicker() {
     }
 
     monitorPlaybackRecovery(cur, dur, v, netcastObj);
+    if (!isLive && state.recoveryVod && state.recoveryItem && !state.recoveryItem.isTrailer && !isMusicPlaying() && dur >= 60 && cur >= 15) {
+      var nowSaveMs = (new Date()).getTime();
+      if (!state._lastVodSaveMs || (nowSaveMs - state._lastVodSaveMs) >= 10000) {
+        state._lastVodSaveMs = nowSaveMs;
+        if (typeof saveVodProgress === 'function') {
+          saveVodProgress(state.recoveryItem, state.currentSeries, cur, dur);
+        }
+      }
+    }
     if (isMusicPlaying()) {
       updateMusicLyrics(cur);
       if (dur > 0 && (cur >= dur - 0.45 || (v && v.ended))) {
@@ -8216,6 +8460,253 @@ function parseVttText(txt) {
   }
 }
 
+function formatShortTime(sec) {
+  var s = Math.max(0, Math.floor(sec || 0));
+  var h = Math.floor(s / 3600);
+  var m = Math.floor((s % 3600) / 60);
+  var r = s % 60;
+  var padM = (h > 0 && m < 10) ? ('0' + m) : String(m);
+  var padS = r < 10 ? ('0' + r) : String(r);
+  return h > 0 ? (h + ':' + padM + ':' + padS) : (padM + ':' + padS);
+}
+
+function cleanVodTitleKey(raw) {
+  if (typeof cleanTitleKey === 'function') return cleanTitleKey(raw || '');
+  return String(raw || '').toLowerCase().replace(/\s+/g, ' ').trim();
+}
+
+function cleanVodUrlKey(rawUrl) {
+  var u = String(rawUrl || '').trim();
+  if (!u) return '';
+  var idx = u.indexOf('url=');
+  if (u.indexOf('/api/ott/stream') !== -1 && idx !== -1) {
+    var sub = u.substring(idx + 4);
+    var amp = sub.indexOf('&');
+    if (amp !== -1) sub = sub.substring(0, amp);
+    try { u = decodeURIComponent(sub); } catch (eDec) { u = sub; }
+  }
+  return u.replace(/[?&](_t|token|_cb|start|audioTrack)=[^&]*/g, '').replace(/[?&]+$/, '');
+}
+
+function getVodProgressStorageKey() {
+  var suffix = (typeof getHomeUserStorageSuffix === 'function')
+    ? getHomeUserStorageSuffix()
+    : String(((state && state.auth) && (state.auth.login || state.auth.deviceId)) || 'tv');
+  return 'ott_vod_prog_' + suffix;
+}
+
+function loadVodProgressMap() {
+  var stKey = getVodProgressStorageKey();
+  if (state && state._vodProgMap && state._vodProgKey === stKey) {
+    return state._vodProgMap;
+  }
+  var parsed = {};
+  try {
+    if (typeof localStorage !== 'undefined' && localStorage) {
+      var raw = localStorage.getItem(stKey);
+      if (raw) {
+        var obj = JSON.parse(raw);
+        if (obj && typeof obj === 'object') parsed = obj;
+      }
+    }
+  } catch (eVp) { parsed = {}; }
+  if (state) {
+    state._vodProgKey = stKey;
+    state._vodProgMap = parsed;
+  }
+  return parsed;
+}
+
+function saveVodProgressMap(map) {
+  if (!map || typeof map !== 'object') return;
+  var keys = [];
+  var k;
+  for (k in map) {
+    if (Object.prototype.hasOwnProperty.call(map, k) && map[k]) {
+      keys.push(k);
+    }
+  }
+  if (keys.length > 150) {
+    keys.sort(function(a, b) { return ((map[b] && map[b].ts) || 0) - ((map[a] && map[a].ts) || 0); });
+    for (var i = 150; i < keys.length; i++) {
+      delete map[keys[i]];
+    }
+  }
+  var stKey = getVodProgressStorageKey();
+  if (state) {
+    state._vodProgKey = stKey;
+    state._vodProgMap = map;
+  }
+  try {
+    if (typeof localStorage !== 'undefined' && localStorage) {
+      localStorage.setItem(stKey, JSON.stringify(map));
+    }
+  } catch (eSv) {}
+}
+
+function getVodProgressKeys(item, optSeries) {
+  if (!item) return [];
+  var out = [];
+  var sid = (optSeries && optSeries.id) || item.seriesId || '';
+  var isEp = !!(optSeries || item.seriesId || (item.season && item.episode));
+  if (isEp) {
+    var sNum = item.season || 1;
+    var eNum = item.episode || 1;
+    if (sid) out.push('ep:' + sid + ':' + sNum + 'x' + eNum);
+    var sTitle = cleanVodTitleKey((optSeries && optSeries.name) || item.title || item.name || '');
+    if (sTitle) {
+      var fbEp = 'ep:' + sTitle + ':' + sNum + 'x' + eNum;
+      if (out.indexOf(fbEp) === -1) out.push(fbEp);
+    }
+    return out;
+  }
+  var mTitle = cleanVodTitleKey(item.name || item.title || '');
+  var mUrl = cleanVodUrlKey(item.url || '');
+  if (mTitle && mUrl) out.push('mv:' + mTitle + '|' + mUrl);
+  if (mTitle) out.push('mv:' + mTitle);
+  else if (mUrl) out.push('mv:|' + mUrl);
+  return out;
+}
+
+function getVodProgress(item, optSeries) {
+  if (!item || item.isTrailer) return null;
+  var keys = getVodProgressKeys(item, optSeries);
+  if (!keys.length) return null;
+  var map = loadVodProgressMap();
+  for (var i = 0; i < keys.length; i++) {
+    if (map[keys[i]]) return map[keys[i]];
+  }
+  return null;
+}
+
+function getVodProgressForHomeItem(entry) {
+  if (!entry) return null;
+  if (entry.seriesId) {
+    var target = entry;
+    if (typeof getSeriesProgress === 'function') {
+      var saved = getSeriesProgress(entry.seriesId);
+      if (saved && saved.season) {
+        if (saved.season > (entry.season || 0) || (saved.season === (entry.season || 0) && (saved.episode || 0) >= (entry.episode || 0))) {
+          target = {
+            seriesId: entry.seriesId,
+            title: entry.title || entry.name || '',
+            season: saved.season,
+            episode: saved.episode || 1
+          };
+        }
+      }
+    }
+    return getVodProgress(target, { id: entry.seriesId, name: entry.title || entry.name || '' });
+  }
+  return getVodProgress(entry, null);
+}
+
+function saveVodProgress(item, optSeries, curSec, durSec) {
+  if (!item || item.isTrailer) return null;
+  if (typeof isMusicPlaying === 'function' && isMusicPlaying()) return null;
+  if (!durSec || !isFinite(durSec) || durSec < 60) return null;
+  if (!curSec || !isFinite(curSec) || curSec < 10) return null;
+  var keys = getVodProgressKeys(item, optSeries);
+  if (!keys.length) return null;
+  var pct = Math.min(100, Math.max(1, Math.round((curSec / durSec) * 100)));
+  var isDone = (pct >= 92 || (durSec - curSec) <= 25);
+  var rec = {
+    pos: isDone ? 0 : Math.floor(curSec),
+    dur: Math.floor(durSec),
+    pct: isDone ? 100 : pct,
+    done: isDone,
+    ts: (new Date()).getTime()
+  };
+  var map = loadVodProgressMap();
+  for (var i = 0; i < keys.length; i++) {
+    map[keys[i]] = rec;
+  }
+  saveVodProgressMap(map);
+  if (state) state._vodProgressDirty = true;
+  return rec;
+}
+
+function markVodCompleted(item, optSeries) {
+  if (!item || item.isTrailer) return null;
+  var keys = getVodProgressKeys(item, optSeries);
+  if (!keys.length) return null;
+  var dur = Math.max(60, Math.floor((state && state.activeDuration) || 120));
+  var rec = {
+    pos: 0,
+    dur: dur,
+    pct: 100,
+    done: true,
+    ts: (new Date()).getTime()
+  };
+  var map = loadVodProgressMap();
+  for (var i = 0; i < keys.length; i++) {
+    map[keys[i]] = rec;
+  }
+  saveVodProgressMap(map);
+  if (state) state._vodProgressDirty = true;
+  if (state && state.currentPlaylist && typeof clearChannelGridViewCache === 'function') {
+    clearChannelGridViewCache(state.currentPlaylist.id);
+  }
+  return rec;
+}
+
+function flushActiveVodProgress() {
+  if (!state || !state.recoveryVod || !state.recoveryItem || state.recoveryItem.isTrailer) return;
+  if (typeof isMusicPlaying === 'function' && isMusicPlaying()) return;
+  var cur = 0;
+  var dur = 0;
+  if (typeof getProgressTimeline === 'function') {
+    var tl = getProgressTimeline();
+    if (tl) {
+      cur = tl.current || 0;
+      dur = tl.duration || 0;
+    }
+  }
+  if ((state.recoveryPosition || 0) > cur) cur = state.recoveryPosition || 0;
+  if (!dur && state.activeDuration > 0) dur = state.activeDuration;
+  if (dur >= 60 && cur >= 15) {
+    saveVodProgress(state.recoveryItem, state.currentSeries, cur, dur);
+    if (state.currentPlaylist && typeof clearChannelGridViewCache === 'function') {
+      clearChannelGridViewCache(state.currentPlaylist.id);
+    }
+  }
+}
+
+function refreshSeriesResumeButton(s) {
+  if (!s) return;
+  var resumeLabel = $('seriesResumeLabel');
+  if (!resumeLabel) return;
+  var saved = (typeof getSeriesProgress === 'function') ? getSeriesProgress(s.id) : null;
+  if (saved && saved.episode) {
+    var epProg = getVodProgress(saved, s);
+    if (epProg && epProg.done && s.episodes && s.episodes.length > 0) {
+      var nextEp = null;
+      for (var i = 0; i < s.episodes.length; i++) {
+        var cand = s.episodes[i];
+        if (cand.season === saved.season && cand.episode === saved.episode) {
+          if (s.episodes[i + 1]) nextEp = s.episodes[i + 1];
+          break;
+        }
+      }
+      if (nextEp) {
+        resumeLabel.textContent = 'Continuar viendo T' + (nextEp.season || 1) + ':E' + (nextEp.episode || 1);
+        state._seriesResumeEp = nextEp;
+        return;
+      }
+      var firstAgain = s.episodes[0];
+      resumeLabel.textContent = 'Volver a ver T' + (firstAgain.season || 1) + ':E' + (firstAgain.episode || 1);
+      state._seriesResumeEp = firstAgain;
+      return;
+    }
+    if (epProg && epProg.pos >= 15) {
+      resumeLabel.textContent = 'Continuar viendo T' + (saved.season || 1) + ':E' + saved.episode + ' · ' + formatShortTime(epProg.pos);
+    } else {
+      resumeLabel.textContent = 'Continuar viendo T' + (saved.season || 1) + ':E' + saved.episode;
+    }
+    state._seriesResumeEp = saved;
+  }
+}
+
 function probeSubtitles(rawUrl, channelSubs) {
   state.activeSubTracks = [];
   state.selectedSubTrack = -1;
@@ -8320,14 +8811,26 @@ function playItem(c, recovering) {
   if (nowTime - lastChannelChangeTime < 45) return;
   lastChannelChangeTime = nowTime;
   if (!c) return;
+  if (!recovering && state.screen === 'player' && typeof flushActiveVodProgress === 'function') {
+    flushActiveVodProgress();
+  }
   if (!recovering && state.screen === 'playlists') state.playerReturnNavigation = captureCatalogNavigation();
+  var resumeToastSec = 0;
   if (!recovering) {
     if (state.recoveryTimer) clearTimeout(state.recoveryTimer);
     state.recoveryTimer = null;
     state.recoveryAttempts = 0;
     state.recoveryPosition = 0;
     state.recoverySeek = 0;
-    state.recoveryVod = !!state.currentSeries || /\.(mp4|mkv|avi|mov|webm)(?:[?#]|$)/i.test(c.url || '');
+    state._lastVodSaveMs = 0;
+    state.recoveryVod = !!state.currentSeries || !!c.isTrailer || /\.(mp4|m4v|mkv|avi|mov|webm)(?:[?#]|$)/i.test(c.url || '');
+    if (state.recoveryVod && !c.isTrailer && !(typeof isMusicPlaying === 'function' && isMusicPlaying()) && typeof getVodProgress === 'function') {
+      var savedResume = getVodProgress(c, state.currentSeries);
+      if (savedResume && !savedResume.done && savedResume.pos >= 15 && (!savedResume.dur || savedResume.pos < savedResume.dur - 20)) {
+        state.recoverySeek = savedResume.pos;
+        resumeToastSec = savedResume.pos;
+      }
+    }
     state.aspectRatioManuallySet = false;
     state.autoAspectApplied = false;
     currentAspectIdx = 0;
@@ -8368,6 +8871,9 @@ function playItem(c, recovering) {
   // Limpiar completamente cualquier motor previo antes de iniciar nuevo canal
   cleanPlayerEngines();
   showTuning(c.name);
+  if (resumeToastSec > 0 && typeof showToast === 'function' && typeof formatShortTime === 'function') {
+    showToast('Reanudando en ' + formatShortTime(resumeToastSec));
+  }
   rememberRecentContent(c);
   startPlayerHeartbeat();
 
@@ -9435,6 +9941,9 @@ function playHtml5(v, netcastObj, playUrl, streamUrl, c, androidFallbackEngine) 
 }
 
 function stopPlayer() {
+  if (typeof flushActiveVodProgress === 'function') {
+    flushActiveVodProgress();
+  }
   // Invalidate callbacks before stopping native engines (some fire synchronously).
   state.screen = 'stopping-player';
   stopPlayerHeartbeat();
@@ -9464,12 +9973,17 @@ function stopPlayer() {
   if (_pd) { _pd.classList.remove('open'); _pd.style.display = 'none'; }
   state.drawerOpen = false;
   hidePlayerOverlay();
+  var hadVodProgressUpdate = !!state._vodProgressDirty;
+  state._vodProgressDirty = false;
   if (state.currentSeries && state.activeSeriesEpisodes && state.activeSeriesEpisodes.length > 0) {
     state.screen = 'series-detail';
     var view = $('view-series-detail');
     if (view) view.style.display = 'block';
     var ca = $('content-area'); if (ca) ca.style.display = 'none';
     var bt = $('bottom-tabs-bar'); if (bt) bt.style.display = 'none';
+    if (typeof refreshSeriesResumeButton === 'function') {
+      refreshSeriesResumeButton(state.currentSeries);
+    }
     renderSeriesSeasons();
     renderSeriesEpisodes();
     updateSeriesFocus();
@@ -9477,6 +9991,13 @@ function stopPlayer() {
     state.screen = 'playlists';
     restoreCatalogNavigation(state.playerReturnNavigation);
     state.playerReturnNavigation = null;
+    if (hadVodProgressUpdate) {
+      if (state.currentPlaylist && typeof renderChannels === 'function') {
+        renderChannels();
+      } else if (!state.currentPlaylist && typeof renderHomeOverview === 'function' && $('content-area')) {
+        renderHomeOverview($('content-area'));
+      }
+    }
     updateMainFocus(false);
   }
   updateSearchVisibility();
@@ -9972,6 +10493,11 @@ function onGlobalKeyDown(e) {
       closeTrailerModal();
       return;
     }
+  } else if (state.screen === 'upgrade') {
+    if (typeof handleUpgradeModalNav === 'function') {
+      handleUpgradeModalNav(kc, eObj);
+    }
+    return;
   } else if (state.screen === 'player') {
     // Retroceder con lista abierta la cierra sin salir del canal (prioridad máxima)
     if (isBackKey(kc, eObj) && isDrawerVisible()) {
@@ -10496,9 +11022,15 @@ function switchServerAudioTrack(trackIdx, explicitStartSec, isSeekOnly) {
   var rawUrl = getRawPlaybackUrl();
   if (!rawUrl) return false;
   var timeline = getProgressTimeline();
-  var startSec = (typeof explicitStartSec === 'number' && isFinite(explicitStartSec))
-    ? Math.max(0, Math.floor(explicitStartSec))
-    : Math.max(0, Math.floor(timeline.current || 0));
+  var startSec = 0;
+  if (typeof explicitStartSec === 'number' && isFinite(explicitStartSec)) {
+    startSec = Math.max(0, Math.floor(explicitStartSec));
+  } else if ((timeline.current || 0) > 1) {
+    startSec = Math.max(0, Math.floor(timeline.current || 0));
+  } else if (state.recoverySeek > 0) {
+    startSec = Math.max(0, Math.floor(state.recoverySeek));
+    state.recoverySeek = 0;
+  }
   if (timeline.duration > 0 && (!state.activeDuration || timeline.duration > state.activeDuration)) {
     state.activeDuration = timeline.duration;
   }

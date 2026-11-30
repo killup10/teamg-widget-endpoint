@@ -918,6 +918,71 @@ async function ensurePlaylistRecentMetadata(cols, pls, devPls) {
   }
 }
 
+function buildCatalogShowcase(pls, devPls) {
+  const assignedIds = new Set((devPls || []).map((x) => String((x && typeof x === 'object') ? (x._id || x.id || '') : x)));
+  const perPl = [];
+  const all = [];
+  const seen = new Set();
+
+  for (const rawPl of (pls || [])) {
+    if (!rawPl || rawPl.isMusic || playlistExpired(rawPl)) continue;
+    const pid = String(rawPl._id || rawPl.id || '');
+    if (!pid || pid === '__music' || assignedIds.has(pid)) continue;
+    if (/\b(canales|tv\s*en\s*vivo|live\s*tv)\b/i.test(String(rawPl.name || ''))) continue;
+    const pubPl = pub({ ...rawPl, _id: pid });
+    const additions = Array.isArray(pubPl.recentAdditions) ? pubPl.recentAdditions : [];
+    if (!additions.length) continue;
+    const bucket = [];
+    for (const item of additions) {
+      if (!item || !(item.title || item.name)) continue;
+      const ts = item.addedAt ? Date.parse(item.addedAt) : 0;
+      if (!Number.isFinite(ts) || ts <= 0) continue;
+      const dedupKey = String(item.seriesId || summaryCleanTitleKey(item.name || item.title)).toLowerCase();
+      if (!dedupKey || seen.has(dedupKey)) continue;
+      seen.add(dedupKey);
+      const safeItem = {
+        _ts: ts,
+        locked: true,
+        playlistId: pubPl.id,
+        playlistName: pubPl.name,
+        kind: item.kind || (item.seriesId ? 'series' : 'movie'),
+        name: item.name || item.title || '',
+        title: item.title || item.name || '',
+        group: item.group || '',
+        logo: item.logo || '',
+        seriesId: item.seriesId || '',
+        season: item.season || 0,
+        episode: item.episode || 0,
+        badge: item.badge || 'NUEVO',
+        addedAt: item.addedAt
+      };
+      bucket.push(safeItem);
+      all.push(safeItem);
+    }
+    if (bucket.length) {
+      bucket.sort((a, b) => b._ts - a._ts);
+      perPl.push({ topTs: bucket[0]._ts, items: bucket });
+    }
+  }
+
+  all.sort((a, b) => b._ts - a._ts);
+  perPl.sort((a, b) => b.topTs - a.topTs);
+
+  const picked = new Set();
+  const out = [];
+  for (let i = 0; i < perPl.length && out.length < 10; i++) {
+    const first = perPl[i].items[0];
+    picked.add(first);
+    out.push(first);
+  }
+  for (let j = 0; j < all.length && out.length < 10; j++) {
+    if (picked.has(all[j])) continue;
+    picked.add(all[j]);
+    out.push(all[j]);
+  }
+  return out.map(({ _ts, ...rest }) => rest);
+}
+
 function buildAssignedPlaylists(pls, devPls) {
   const ids = (devPls || []).map(String);
   const mine = pls.filter((p) => ids.indexOf(String(p._id)) > -1 && !playlistExpired(p)).map(pub);
@@ -1123,6 +1188,7 @@ async function handle(req, res, pathname, query, body) {
         token: item.token,
         user: item.user,
         playlists: buildAssignedPlaylists(playlists, ids),
+        showcaseAdditions: buildCatalogShowcase(playlists, ids),
         paymentDueDate: dev.paymentDueDate || '',
         subscription: await deviceSubscription(cols, dev, user),
         serverDate: require('./payment-ledger').limaDate()
@@ -1221,7 +1287,8 @@ async function handle(req, res, pathname, query, body) {
     const pls = await cols.playlists.find({}, PLAYLIST_METADATA_PROJECTION);
     const devPls = (dev && dev.playlists ? dev.playlists : []).map(String);
     const mine = buildAssignedPlaylists(pls, devPls);
-    return json(res, 200, { ok: true, device: { id: dev._id, name: dev.name }, playlists: mine,
+    const showcaseAdditions = buildCatalogShowcase(pls, devPls);
+    return json(res, 200, { ok: true, device: { id: dev._id, name: dev.name }, playlists: mine, showcaseAdditions,
       paymentDueDate: dev.paymentDueDate || '', subscription: await deviceSubscription(cols, dev, user), serverDate: require('./payment-ledger').limaDate() });
   }
 
@@ -1252,7 +1319,8 @@ async function handle(req, res, pathname, query, body) {
     }
     const pls = await a.cols.playlists.find({}, PLAYLIST_METADATA_PROJECTION);
     const mine = buildAssignedPlaylists(pls, devPls);
-    const resp = { ok: true, playlists: mine, paymentDueDate: a.dev.paymentDueDate || '', subscription: await deviceSubscription(a.cols, a.dev, a.user),
+    const showcaseAdditions = buildCatalogShowcase(pls, devPls);
+    const resp = { ok: true, playlists: mine, showcaseAdditions, paymentDueDate: a.dev.paymentDueDate || '', subscription: await deviceSubscription(a.cols, a.dev, a.user),
       serverDate: require('./payment-ledger').limaDate() };
     if (a.reassignedToken) {
       resp.token = a.reassignedToken;
@@ -2417,4 +2485,4 @@ function handleStream(req, res, query) {
   clientReq.end();
 }
 
-module.exports = { handle, handleStream, isAdminRequest, isBlockedInternalUrl, isBlockedIpAddress, unwrapNestedStreamUrl, safeDnsLookup, assertSafeRemoteUrl, normalizeColor, normalizeBadge, normalizeExpires, playlistExpired, summarizePlaylistAdditions, HALLOWEEN_ORANGE };
+module.exports = { handle, handleStream, isAdminRequest, isBlockedInternalUrl, isBlockedIpAddress, unwrapNestedStreamUrl, safeDnsLookup, assertSafeRemoteUrl, normalizeColor, normalizeBadge, normalizeExpires, playlistExpired, summarizePlaylistAdditions, buildCatalogShowcase, HALLOWEEN_ORANGE };
