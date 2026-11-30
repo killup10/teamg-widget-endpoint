@@ -63,7 +63,7 @@ function api(path,method,body){
   return fetch(path,{method:method||"GET",headers:{"Content-Type":"application/json","x-admin-key":KEY},body:body?JSON.stringify(body):undefined})
     .then(function(r){if(!r.ok)throw new Error("HTTP "+r.status);return r.json();});
 }
-function esc(s){return String(s==null?"":s).replace(/&/g,"&amp;").replace(/</g,"&lt;");}
+function esc(s){return String(s==null?"":s).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;").replace(/'/g,"&#39;");}
 document.getElementById("btnIn").onclick=function(){
   var u=document.getElementById("user").value.trim(),p=document.getElementById("key").value;
   fetch("/api/ott/admin/login",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({login:u,password:p})}).then(function(r){
@@ -85,14 +85,14 @@ function load(){
 function refresh(){api("/api/ott/admin/overview").then(render).catch(function(e){alert(e.message);});}
 function render(o){
   var tU="<tr><th>Usuario</th><th>Creado</th><th></th></tr>";
-  o.users.forEach(function(u){tU+="<tr><td>"+esc(u.login)+"</td><td class='small'>"+esc(u.created||"")+"</td><td><button class='red' data-du='"+u.id+"'>Borrar</button></td></tr>";});
+  o.users.forEach(function(u){tU+="<tr><td>"+esc(u.login)+"</td><td class='small'>"+esc(u.created||"")+"</td><td><button class='red' data-du='"+esc(u.id)+"'>Borrar</button></td></tr>";});
   document.getElementById("tU").innerHTML=tU;
   var tP="<tr><th>Lista</th><th>URL</th><th>Marca</th><th></th></tr>";
   o.playlists.forEach(function(p){
     var dot=p.color?"<span class='dot' style='background:"+esc(p.color)+"'></span>":"";
     var badge=p.badge?"<span class='pill"+(p.expired?" exp":"")+"'>"+esc(p.badge)+"</span>":"";
     var exp=p.expiresAt?"<div class='small'>⏳ "+esc(p.expiresAt)+(p.expired?" · expirada":"")+"</div>":"";
-    tP+="<tr><td>"+dot+esc(p.name)+badge+exp+"</td><td class='small'>"+esc(p.url)+"</td><td class='small'>"+esc(p.color||"-")+"</td><td><button data-ep='"+p.id+"'>Editar</button> <button class='red' data-dp='"+p.id+"'>Borrar</button></td></tr>";
+    tP+="<tr><td>"+dot+esc(p.name)+badge+exp+"</td><td class='small'>"+esc(p.url)+"</td><td class='small'>"+esc(p.color||"-")+"</td><td><button data-ep='"+esc(p.id)+"'>Editar</button> <button class='red' data-dp='"+esc(p.id)+"'>Borrar</button></td></tr>";
   });
   document.getElementById("tP").innerHTML=tP;
   var un={};o.users.forEach(function(u){un[u.id]=u.login;});
@@ -100,21 +100,21 @@ function render(o){
   o.devices.forEach(function(d){
     h+="<div style='border:1px solid #2a3340;border-radius:6px;padding:10px;margin:8px 0'>";
     h+="<b>"+esc(d.name)+"</b> <span class='small'>"+esc(d.id)+" · usuario: "+esc(un[d.userId]||d.userId)+" · "+esc(d.platform||"")+" · visto: "+esc(d.lastSeen||"-")+"</span> ";
-    h+="<button class='red' data-dd='"+d.id+"'>Borrar</button><br/>";
+    h+="<button class='red' data-dd='"+esc(d.id)+"'>Borrar</button><br/>";
     o.playlists.forEach(function(p){
       var on=(d.playlists||[]).indexOf(p.id)>-1;
-      h+="<label class='chk'><input type='checkbox' data-dev='"+d.id+"' value='"+p.id+"'"+(on?" checked":"")+"/>"+esc(p.name)+"</label>";
+      h+="<label class='chk'><input type='checkbox' data-dev='"+esc(d.id)+"' value='"+esc(p.id)+"'"+(on?" checked":"")+"/>"+esc(p.name)+"</label>";
     });
-    h+="<br/><button data-save='"+d.id+"'>Guardar asignación</button></div>";
+    h+="<br/><button data-save='"+esc(d.id)+"'>Guardar asignación</button></div>";
   });
   document.getElementById("devs").innerHTML=h||"<p class='small'>Aún no hay dispositivos. Aparecen cuando el cliente se loguea y registra su TV.</p>";
   bind(o);
 }
 function bind(o){
   var b;
-  b=document.querySelectorAll("[data-du]");for(var i=0;i<b.length;i++)b[i].onclick=function(){if(confirm("¿Borrar usuario?"))api("/api/ott/admin/user?id="+this.getAttribute("data-du"),"DELETE").then(refresh);};
-  b=document.querySelectorAll("[data-dp]");for(var i=0;i<b.length;i++)b[i].onclick=function(){if(confirm("¿Borrar lista?"))api("/api/ott/admin/playlist?id="+this.getAttribute("data-dp"),"DELETE").then(refresh);};
-  b=document.querySelectorAll("[data-dd]");for(var i=0;i<b.length;i++)b[i].onclick=function(){if(confirm("¿Borrar dispositivo?"))api("/api/ott/admin/device?id="+this.getAttribute("data-dd"),"DELETE").then(refresh);};
+  b=document.querySelectorAll("[data-du]");for(var i=0;i<b.length;i++)b[i].onclick=function(){if(confirm("¿Borrar usuario?"))api("/api/ott/admin/user?id="+encodeURIComponent(this.getAttribute("data-du")),"DELETE").then(refresh);};
+  b=document.querySelectorAll("[data-dp]");for(var i=0;i<b.length;i++)b[i].onclick=function(){if(confirm("¿Borrar lista?"))api("/api/ott/admin/playlist?id="+encodeURIComponent(this.getAttribute("data-dp")),"DELETE").then(refresh);};
+  b=document.querySelectorAll("[data-dd]");for(var i=0;i<b.length;i++)b[i].onclick=function(){if(confirm("¿Borrar dispositivo?"))api("/api/ott/admin/device?id="+encodeURIComponent(this.getAttribute("data-dd")),"DELETE").then(refresh);};
   b=document.querySelectorAll("[data-ep]");for(var i=0;i<b.length;i++)b[i].onclick=function(){
     var id=this.getAttribute("data-ep"),pl=null;
     (o.playlists||[]).forEach(function(x){if(x.id===id)pl=x;});
@@ -131,8 +131,8 @@ function bind(o){
     window.scrollTo(0,0);
   };
   b=document.querySelectorAll("[data-save]");for(var i=0;i<b.length;i++)b[i].onclick=function(){
-    var dev=this.getAttribute("data-save"),ids=[],c=document.querySelectorAll("input[data-dev='"+dev+"']");
-    for(var j=0;j<c.length;j++)if(c[j].checked)ids.push(c[j].value);
+    var dev=this.getAttribute("data-save"),ids=[],allChk=document.querySelectorAll("input[data-dev]");
+    for(var j=0;j<allChk.length;j++)if(allChk[j].getAttribute("data-dev")===dev&&allChk[j].checked)ids.push(allChk[j].value);
     api("/api/ott/admin/assign","POST",{deviceId:dev,playlistIds:ids}).then(function(){alert("Guardado. Dile al cliente que pulse el botón rojo.");}).then(refresh);
   };
 }

@@ -3702,7 +3702,7 @@ function requestActivationCode() {
   }
 
   if (state.auth.token && state.auth.login) {
-    if (statusEl) statusEl.innerHTML = '<span style="color:#2cd66d;font-weight:bold;">✔ Dispositivo vinculado (' + state.auth.login + ')</span>';
+    if (statusEl) statusEl.innerHTML = '<span style="color:#2cd66d;font-weight:bold;">✔ Dispositivo vinculado (' + escapeHtml(state.auth.login) + ')</span>';
   } else {
     if (statusEl) statusEl.innerHTML = '<span class="act-pulse-dot"></span> Solicitando código...';
   }

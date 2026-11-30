@@ -409,7 +409,21 @@ function api(p, m, b) {
 }
 
 function esc(s) {
-  return String(s == null ? "" : s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  return String(s == null ? "" : s)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+function findByDataAttr(root, attr, val) {
+  var list = (root || document).querySelectorAll("[" + attr + "]");
+  var out = [];
+  for (var i = 0; i < list.length; i++) {
+    if (list[i].getAttribute(attr) === String(val)) out.push(list[i]);
+  }
+  return out;
 }
 
 function refresh() {
@@ -663,23 +677,23 @@ function render() {
     DATA.devices.forEach(function(d) {
       var expItem = expiringByDevId[d.id];
       var expBadgeHtml = expItem ? (" <span class='exp-badge " + expItem.status.kind + "'>🔔 " + esc(expItem.status.label) + " (" + esc(formatDateDMY(expItem.dueDate)) + ")</span>") : "";
-      h += "<div class='dev' data-dev-card='" + esc(d.id) + "'><b>" + esc(d.note || d.name) + "</b>" + expBadgeHtml + " <span class='small'>TV: " + esc(d.name) + " · fake-user: " + esc(un[d.userId] || d.userId) + " · " + esc(d.platform || "") + " · visto: " + esc(d.lastSeen || "-") + "</span> <button class='danger' data-dd='" + d.id + "'>Borrar</button><br/>";
-      h += "<span class='small'>Nombre/nota:</span> <input data-note='" + d.id + "' value='" + esc(d.note || "") + "' placeholder='Ej. TV Sala' style='width:320px'/>";
-      h += "<label class='small'>Fecha de vencimiento: <input type='date' min='0001-01-01' max='9999-12-31' data-due='" + d.id + "' value='" + esc(d.paymentDueDate || "") + "'/></label> <span class='small'>Opcional · para recordatorios, sin bloqueo automático.</span><br/>";
-      h += "<button class='act green' data-payment='" + d.id + "'>Registrar pago</button><br/>";
+      h += "<div class='dev' data-dev-card='" + esc(d.id) + "'><b>" + esc(d.note || d.name) + "</b>" + expBadgeHtml + " <span class='small'>TV: " + esc(d.name) + " · fake-user: " + esc(un[d.userId] || d.userId) + " · " + esc(d.platform || "") + " · visto: " + esc(d.lastSeen || "-") + "</span> <button class='danger' data-dd='" + esc(d.id) + "'>Borrar</button><br/>";
+      h += "<span class='small'>Nombre/nota:</span> <input data-note='" + esc(d.id) + "' value='" + esc(d.note || "") + "' placeholder='Ej. TV Sala' style='width:320px'/>";
+      h += "<label class='small'>Fecha de vencimiento: <input type='date' min='0001-01-01' max='9999-12-31' data-due='" + esc(d.id) + "' value='" + esc(d.paymentDueDate || "") + "'/></label> <span class='small'>Opcional · para recordatorios, sin bloqueo automático.</span><br/>";
+      h += "<button class='act green' data-payment='" + esc(d.id) + "'>Registrar pago</button><br/>";
       var hasMatchingUser = DATA.users.some(function(u) { return String(u.id) === String(d.userId); });
-      h += "<span class='small'>Fake-user:</span> <select data-fu='" + d.id + "'>" +
+      h += "<span class='small'>Fake-user:</span> <select data-fu='" + esc(d.id) + "'>" +
         (!hasMatchingUser && d.userId ? "<option value='" + esc(d.userId) + "' selected>" + esc(un[d.userId] || d.userId) + "</option>" : "") +
-        DATA.users.map(function(u) { return "<option value='" + u.id + "'" + (String(u.id) === String(d.userId) ? " selected" : "") + ">" + esc(u.login) + "</option>"; }).join("") +
+        DATA.users.map(function(u) { return "<option value='" + esc(u.id) + "'" + (String(u.id) === String(d.userId) ? " selected" : "") + ">" + esc(u.login) + "</option>"; }).join("") +
         "</select><br/>";
       h += "<span class='small'>connected playlists:</span><br/>";
       DATA.playlists.forEach(function(p) {
         var on = (d.playlists || []).map(String).indexOf(String(p.id)) > -1;
-        h += "<label class='chk'><input type='checkbox' data-dev='" + d.id + "' value='" + p.id + "'" + (on ? " checked" : "") + "/>" + esc(p.name) + "</label>";
+        h += "<label class='chk'><input type='checkbox' data-dev='" + esc(d.id) + "' value='" + esc(p.id) + "'" + (on ? " checked" : "") + "/>" + esc(p.name) + "</label>";
       });
       var musicOn = (d.playlists || []).map(String).indexOf("__music") > -1;
-      h += "<label class='chk'><input type='checkbox' data-dev='" + d.id + "' value='__music'" + (musicOn ? " checked" : "") + "/>🎵 TeamG Music</label>";
-      h += "<br/><button class='act' data-save='" + d.id + "'>OK</button></div>";
+      h += "<label class='chk'><input type='checkbox' data-dev='" + esc(d.id) + "' value='__music'" + (musicOn ? " checked" : "") + "/>🎵 TeamG Music</label>";
+      h += "<br/><button class='act' data-save='" + esc(d.id) + "'>OK</button></div>";
     });
     a.innerHTML = h + "</div>";
     bindDel("dd", "device");
@@ -690,7 +704,7 @@ function render() {
       button.onclick = function() { paymentDevice = this.getAttribute('data-payment'); TAB = 'Dinero'; render(); };
     });
     if (FOCUS_DEVICE_ID) {
-      var targetCard = document.querySelector("[data-dev-card='" + FOCUS_DEVICE_ID + "']");
+      var targetCard = findByDataAttr(document, "data-dev-card", FOCUS_DEVICE_ID)[0] || null;
       FOCUS_DEVICE_ID = null;
       if (targetCard) {
         targetCard.classList.add("dev-highlight");
@@ -701,13 +715,15 @@ function render() {
     for (var i = 0; i < s.length; i++) s[i].onclick = function() {
       var button = this;
       if (button.disabled) return;
-      var dev = this.getAttribute("data-save"), ids = [], c = document.querySelectorAll("input[data-dev='" + dev + "']");
+      var dev = this.getAttribute("data-save"), ids = [], c = findByDataAttr(document, "data-dev", dev);
       for (var j = 0; j < c.length; j++) if (c[j].checked) ids.push(c[j].value);
-      var note = document.querySelector("input[data-note='" + dev + "']").value;
-      var dueInput = document.querySelector("input[data-due='" + dev + "']");
-      if (!dueInput.checkValidity()) { dueInput.reportValidity(); return; }
-      var paymentDueDate = dueInput.value;
-      var fu = document.querySelector("select[data-fu='" + dev + "']").value;
+      var noteEl = findByDataAttr(document, "data-note", dev)[0];
+      var note = noteEl ? noteEl.value : "";
+      var dueInput = findByDataAttr(document, "data-due", dev)[0];
+      if (dueInput && !dueInput.checkValidity()) { dueInput.reportValidity(); return; }
+      var paymentDueDate = dueInput ? dueInput.value : "";
+      var fuEl = findByDataAttr(document, "data-fu", dev)[0];
+      var fu = fuEl ? fuEl.value : "";
       button.disabled = true;
       button.textContent = "Guardando...";
       api("/api/ott/admin/device", "PUT", { id: dev, note: note, paymentDueDate: paymentDueDate, userId: fu }).then(function() {
@@ -737,7 +753,7 @@ function renderActivarTV(a, un) {
         "<select id='actUser' style='font-size:15px;padding:8px 10px;width:100%;max-width:380px;border:1px solid #22c55e;border-radius:4px;background:#fff;'>" +
           "<option value=''>-- Seleccionar fake-user --</option>" +
           DATA.users.map(function(u) {
-            return "<option value='" + u.id + "'>" + esc(u.login) + (u.active ? "" : " (inactivo)") + "</option>";
+            return "<option value='" + esc(u.id) + "'>" + esc(u.login) + (u.active ? "" : " (inactivo)") + "</option>";
           }).join("") +
         "</select>" +
       "</div>" +
@@ -749,7 +765,7 @@ function renderActivarTV(a, un) {
         "<label style='display:block;font-size:13px;font-weight:bold;color:#166534;margin-bottom:4px;'>4. LISTAS CONECTADAS: <button type='button' class='plain small' id='actBtnCheckAll' style='margin-left:8px;padding:2px 8px;font-size:11px;'>Marcar todas</button></label>" +
         "<div style='max-height:160px;overflow-y:auto;background:#fff;border:1px solid #e5e7eb;border-radius:4px;padding:8px 12px;'>" +
           DATA.playlists.map(function(p) {
-            return "<label class='chk' style='display:block;margin:4px 0;'><input type='checkbox' class='act-pl-chk' value='" + p.id + "' checked/> " + esc(p.name) + "</label>";
+            return "<label class='chk' style='display:block;margin:4px 0;'><input type='checkbox' class='act-pl-chk' value='" + esc(p.id) + "' checked/> " + esc(p.name) + "</label>";
           }).join("") +
           "<label class='chk' style='display:block;margin:4px 0;'><input type='checkbox' class='act-pl-chk' value='__music'/> 🎵 TeamG Music</label>" +
         "</div>" +
@@ -900,10 +916,10 @@ function renderPlaylistsList(a) {
     var exp = p.expiresAt ? "<div class='small'>⏳ " + esc(p.expiresAt) + (p.expired ? " · expirada" : "") + "</div>" : "";
     h += "<tr><td><b>" + dot + esc(p.name) + "</b>" + badge + exp + "</td><td class='small' style='max-width:300px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;'>" + esc(p.url) + "</td>" +
       "<td class='small'>" + esc(p.color || "-") + "</td>" +
-      "<td><button class='act green' data-edit-pl='" + p.id + "'>✎ Editar Contenido</button> " +
-      "<button class='act' data-mark-pl='" + p.id + "'>✎ Renombrar</button> " +
-      "<button class='act' data-source-pl='" + p.id + "'>Cambiar M3U</button> " +
-      "<button class='danger' data-dp='" + p.id + "'>Borrar</button></td></tr>";
+      "<td><button class='act green' data-edit-pl='" + esc(p.id) + "'>✎ Editar Contenido</button> " +
+      "<button class='act' data-mark-pl='" + esc(p.id) + "'>✎ Renombrar</button> " +
+      "<button class='act' data-source-pl='" + esc(p.id) + "'>Cambiar M3U</button> " +
+      "<button class='danger' data-dp='" + esc(p.id) + "'>Borrar</button></td></tr>";
   });
   a.innerHTML = h + "</table></div>";
 
@@ -2312,13 +2328,13 @@ function renderFU(a, un) {
   var h = "<button class='act' id='bcreate'>⊕ CREATE</button><h2 style='margin-top:14px'>fake users</h2>";
   DATA.users.forEach(function(u) {
     var nd = DATA.devices.filter(function(d) { return d.userId === u.id; }).length;
-    h += "<div class='furow' data-fu-row='" + u.id + "'>" + esc(u.login) +
+    h += "<div class='furow' data-fu-row='" + esc(u.id) + "'>" + esc(u.login) +
       " <span class='st " + (u.active ? "on" : "off") + "'>" + (u.active ? "ON" : "OFF") + "</span>" +
       " <span class='small'>" + nd + " devices" + (u.expires ? " · vence " + esc(u.expires) : "") + "</span></div>";
     if (OPENFU === u.id) {
       h += "<div class='card' id='fudet'><h2>" + esc(u.login) +
-        " <button class='danger' data-du='" + u.id + "' style='float:right'>Borrar</button>" +
-        " <button class='plain' data-edit-dev='" + u.id + "' style='float:right;margin-right:6px'>✎ Devices</button></h2>";
+        " <button class='danger' data-du='" + esc(u.id) + "' style='float:right'>Borrar</button>" +
+        " <button class='plain' data-edit-dev='" + esc(u.id) + "' style='float:right;margin-right:6px'>✎ Devices</button></h2>";
       h += "<h4>Activity</h4><div class='seg'><button data-act='1' class='" + (u.active ? "selon" : "") + "'>ON</button><button data-act='0' class='" + (!u.active ? "selon" : "") + "'>OFF</button></div>";
       h += "<h4>Vence (opcional)</h4><input type='date' id='fexp' value='" + esc(u.expires || "") + "'/> <button class='act' id='bexp'>OK</button>";
       h += "<h4>Change password</h4><input id='fp1' type='password' placeholder='password'/><input id='fp2' type='password' placeholder='repeat password'/> <button class='act' id='bpw'>SAVE</button> <span class='small' id='pwmsg'></span>";
@@ -2350,7 +2366,7 @@ function bindDetail(uid) {
   var box = document.getElementById("fudev"), h = "";
   DATA.devices.forEach(function(d) {
     var on = d.userId === uid;
-    h += "<label class='chk'><input type='checkbox' data-fdev='" + d.id + "'" + (on ? " checked" : "") + "/>" + esc(d.note || d.name) + " <span class='small'>(" + esc(d.platform || "") + ")</span></label><br/>";
+    h += "<label class='chk'><input type='checkbox' data-fdev='" + esc(d.id) + "'" + (on ? " checked" : "") + "/>" + esc(d.note || d.name) + " <span class='small'>(" + esc(d.platform || "") + ")</span></label><br/>";
   });
   box.innerHTML = h || "<p class='small'>Sin devices registrados.</p>";
   document.getElementById("bdev").onclick = function() {
@@ -2365,7 +2381,7 @@ function bindDetail(uid) {
     Promise.all(jobs).then(refresh);
   };
   var dd = document.querySelector("[data-du]");
-  if (dd) dd.onclick = function(e) { e.stopPropagation(); if (confirm("¿Borrar fake-user?")) api("/api/ott/admin/user?id=" + uid, "DELETE").then(function() { OPENFU = null; refresh(); }); };
+  if (dd) dd.onclick = function(e) { e.stopPropagation(); if (confirm("¿Borrar fake-user?")) api("/api/ott/admin/user?id=" + encodeURIComponent(uid), "DELETE").then(function() { OPENFU = null; refresh(); }); };
   var ed = document.querySelector("[data-edit-dev]");
   if (ed) ed.onclick = function(e) { e.stopPropagation(); TAB = "Devices"; OPENFU = null; render(); };
 }
@@ -2374,7 +2390,7 @@ function bindDel(attr, kind) {
   var b = document.querySelectorAll("[data-" + attr + "]");
   for (var i = 0; i < b.length; i++) b[i].onclick = function() {
     if (!confirm("¿Borrar?")) return;
-    api("/api/ott/admin/" + kind + "?id=" + this.getAttribute("data-" + attr), "DELETE").then(refresh);
+    api("/api/ott/admin/" + kind + "?id=" + encodeURIComponent(this.getAttribute("data-" + attr)), "DELETE").then(refresh);
   };
 }
 

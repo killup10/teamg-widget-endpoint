@@ -24,12 +24,14 @@ const LANG_LABELS = {
 };
 function unwrapStreamUrl(rawUrl) {
   let cleanUrl = String(rawUrl || '').trim();
-  if (cleanUrl.indexOf('/api/ott/stream') !== -1 && cleanUrl.indexOf('url=') !== -1) {
+  for (let depth = 0; depth < 5; depth++) {
+    if (cleanUrl.indexOf('api/ott/stream') === -1 || cleanUrl.indexOf('url=') === -1) break;
     try {
       const u = new URL(cleanUrl, 'http://localhost');
       const inner = u.searchParams.get('url');
-      if (inner) cleanUrl = inner;
-    } catch {}
+      if (!inner || inner === cleanUrl) break;
+      cleanUrl = String(inner).trim();
+    } catch { break; }
   }
   return cleanUrl;
 }
@@ -107,14 +109,16 @@ function parseAudioTracksFromStderr(stderr) {
   }
   return { audioTracks, duration };
 }
-function probeTracks(rawUrl) {
+async function probeTracks(rawUrl) {
   const url = unwrapStreamUrl(rawUrl);
   validUrl(url);
+  await require('./ott-api').assertSafeRemoteUrl(url);
   const cached = trackLists.get(url);
   if (cached && Date.now() - cached.ts < 30 * 60 * 1000) {
-    return Promise.resolve({ audioTracks: cached.audioTracks, duration: cached.duration });
+    return { audioTracks: cached.audioTracks, duration: cached.duration };
   }
   if (trackProbes.has(url)) return trackProbes.get(url);
+  if (trackProbes.size >= 4) throw new Error('Análisis de pistas de audio ocupado. Intenta nuevamente.');
   const pending = new Promise((resolve, reject) => {
     let stderr = '', timedOut = false;
     const startedAt = Date.now();
@@ -154,8 +158,6 @@ function streamAudioTrack(req, res, rawUrl, query = {}) {
     res.writeHead(400, { 'Content-Type': 'text/plain', 'Access-Control-Allow-Origin': '*' });
     return res.end(err.message);
   }
-  const audioIdx = Math.max(0, parseInt(query.audioTrack, 10) || 0);
-  const startSec = Math.max(0, Number(query.start) || 0);
   const reqUrl = String(req.url || '');
   let outFormat = 'matroska';
   let contentType = 'video/x-matroska';
@@ -179,61 +181,71 @@ function streamAudioTrack(req, res, rawUrl, query = {}) {
     res.writeHead(200, headers);
     return res.end();
   }
-  const ffArgs = [
-    '-hide_banner', '-nostdin', '-loglevel', 'error',
-    '-rw_timeout', '15000000',
-    '-protocol_whitelist', 'http,https,tcp,tls,crypto',
-    '-analyzeduration', '3000000', '-probesize', '3000000'
-  ];
-  if (startSec > 0) {
-    // Video is stream-copied, so input seeking lands on the previous keyframe.
-    // Keep the same pre-roll for the re-encoded audio instead of trimming it to
-    // startSec; otherwise audio starts later than the copied video and drifts.
-    ffArgs.push('-ss', String(startSec), '-noaccurate_seek');
-  }
-  ffArgs.push(
-    '-i', url,
-    '-map', '0:v:0',
-    '-map', '0:a:' + audioIdx,
-    '-c:v', 'copy',
-    '-c:a', 'aac', '-b:a', '160k', '-ac', '2', '-ar', '48000',
-    '-max_muxing_queue_size', '1024',
-    '-f', outFormat,
-    ...extraOutArgs,
-    'pipe:1'
-  );
-  const clientKey = String((req.headers && (req.headers['x-forwarded-for'] || req.headers['user-agent'])) || 'default').slice(0, 120);
-  if (remuxProcs.has(clientKey)) {
-    try { remuxProcs.get(clientKey)(); } catch {}
-    remuxProcs.delete(clientKey);
-  }
-  if (remuxProcs.size >= MAX_SESSIONS * 2) {
-    const oldestKey = remuxProcs.keys().next().value;
-    try { remuxProcs.get(oldestKey)(); } catch {}
-    remuxProcs.delete(oldestKey);
-  }
-  const child = spawn(bin(), ffArgs, { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
-  let closed = false;
-  const cleanup = () => {
-    if (closed) return;
-    closed = true;
-    if (remuxProcs.get(clientKey) === cleanup) remuxProcs.delete(clientKey);
-    if (child.exitCode === null) {
-      try { child.kill('SIGKILL'); } catch {}
+  require('./ott-api').assertSafeRemoteUrl(url).then(() => {
+    if (res.writableEnded || res.destroyed) return;
+    const audioIdx = Math.max(0, parseInt(query.audioTrack, 10) || 0);
+    const startSec = Math.max(0, Number(query.start) || 0);
+    const ffArgs = [
+      '-hide_banner', '-nostdin', '-loglevel', 'error',
+      '-rw_timeout', '15000000',
+      '-protocol_whitelist', 'http,https,tcp,tls,crypto',
+      '-analyzeduration', '3000000', '-probesize', '3000000'
+    ];
+    if (startSec > 0) {
+      // Video is stream-copied, so input seeking lands on the previous keyframe.
+      // Keep the same pre-roll for the re-encoded audio instead of trimming it to
+      // startSec; otherwise audio starts later than the copied video and drifts.
+      ffArgs.push('-ss', String(startSec), '-noaccurate_seek');
     }
-  };
-  remuxProcs.set(clientKey, cleanup);
-  const maxLifeTimer = setTimeout(cleanup, MAX_VOD_REMUX_MS);
-  if (maxLifeTimer.unref) maxLifeTimer.unref();
-  req.on && req.on('close', () => { clearTimeout(maxLifeTimer); cleanup(); });
-  res.on && res.on('close', () => { clearTimeout(maxLifeTimer); cleanup(); });
-  res.writeHead(200, headers);
-  child.stdout.pipe(res);
-  child.on('close', () => { clearTimeout(maxLifeTimer); cleanup(); });
-  child.on('error', () => {
-    clearTimeout(maxLifeTimer);
-    cleanup();
-    try { res.end(); } catch {}
+    ffArgs.push(
+      '-i', url,
+      '-map', '0:v:0',
+      '-map', '0:a:' + audioIdx,
+      '-c:v', 'copy',
+      '-c:a', 'aac', '-b:a', '160k', '-ac', '2', '-ar', '48000',
+      '-max_muxing_queue_size', '1024',
+      '-f', outFormat,
+      ...extraOutArgs,
+      'pipe:1'
+    );
+    const clientKey = String((req.headers && (req.headers['x-forwarded-for'] || req.headers['user-agent'])) || 'default').slice(0, 120);
+    if (remuxProcs.has(clientKey)) {
+      try { remuxProcs.get(clientKey)(); } catch {}
+      remuxProcs.delete(clientKey);
+    }
+    if (remuxProcs.size >= MAX_SESSIONS * 2) {
+      const oldestKey = remuxProcs.keys().next().value;
+      try { remuxProcs.get(oldestKey)(); } catch {}
+      remuxProcs.delete(oldestKey);
+    }
+    const child = spawn(bin(), ffArgs, { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    let closed = false;
+    const cleanup = () => {
+      if (closed) return;
+      closed = true;
+      if (remuxProcs.get(clientKey) === cleanup) remuxProcs.delete(clientKey);
+      if (child.exitCode === null) {
+        try { child.kill('SIGKILL'); } catch {}
+      }
+    };
+    remuxProcs.set(clientKey, cleanup);
+    const maxLifeTimer = setTimeout(cleanup, MAX_VOD_REMUX_MS);
+    if (maxLifeTimer.unref) maxLifeTimer.unref();
+    req.on && req.on('close', () => { clearTimeout(maxLifeTimer); cleanup(); });
+    res.on && res.on('close', () => { clearTimeout(maxLifeTimer); cleanup(); });
+    res.writeHead(200, headers);
+    child.stdout.pipe(res);
+    child.on('close', () => { clearTimeout(maxLifeTimer); cleanup(); });
+    child.on('error', () => {
+      clearTimeout(maxLifeTimer);
+      cleanup();
+      try { res.end(); } catch {}
+    });
+  }).catch((err) => {
+    if (!res.headersSent) {
+      res.writeHead(400, { 'Content-Type': 'text/plain', 'Access-Control-Allow-Origin': '*' });
+      res.end(err.message || 'Invalid URL');
+    }
   });
 }
 const MAX_SESSIONS = Math.max(1, Math.min(4, Number(process.env.ANDROID_AUDIO_MAX_SESSIONS) || 2));
@@ -258,16 +270,23 @@ const bin = () => {
 };
 const inputArgs = url => ['-hide_banner', '-nostdin', '-loglevel', 'info', '-rw_timeout', '8000000',
   '-protocol_whitelist', 'http,https,tcp,tls,crypto', '-analyzeduration', '2000000', '-probesize', '2000000', '-i', url];
-function validUrl(url) {
-  const parsed = new URL(url);
+function validUrl(rawUrl) {
+  const clean = unwrapStreamUrl(rawUrl);
+  const parsed = new URL(clean);
   if (!/^https?:$/.test(parsed.protocol)) throw new Error('Formato de señal no permitido');
+  const ottApi = require('./ott-api');
+  if (typeof ottApi.isBlockedInternalUrl === 'function' && ottApi.isBlockedInternalUrl(clean)) {
+    throw new Error('Dirección de señal interna o privada no permitida');
+  }
 }
-function probe(url) {
+async function probe(rawUrl) {
+  const url = unwrapStreamUrl(rawUrl);
   validUrl(url);
+  await require('./ott-api').assertSafeRemoteUrl(url);
   const previous = codecs.get(url);
-  if (previous && Date.now() - previous.ts < 10 * 60 * 1000) return Promise.resolve(previous.codec);
+  if (previous && Date.now() - previous.ts < 10 * 60 * 1000) return previous.codec;
   if (probes.has(url)) return probes.get(url);
-  if (probes.size >= 2) return Promise.reject(new Error('Comprobación de audio ocupada. Intenta nuevamente.'));
+  if (probes.size >= 2) throw new Error('Comprobación de audio ocupada. Intenta nuevamente.');
   const pending = new Promise((resolve, reject) => {
     let stderr = '', timedOut = false;
     const child = spawn(bin(), inputArgs(url).concat(['-map', '0:a:0', '-c:a', 'copy', '-t', '0', '-f', 'null', '-']), { windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'] });
@@ -297,7 +316,8 @@ function relayTransport(url, child, onError) {
   function connect(target, redirects) {
     if (closed) return;
     const mod = new URL(target).protocol === 'https:' ? require('https') : require('http');
-    request = mod.get(target, {headers:{'User-Agent':'Mozilla/5.0 (SmartTV; NetCast) AppleWebKit/534.34',Accept:'*/*'}}, res => {
+    const ottApi = require('./ott-api');
+    request = mod.get(target, { lookup: ottApi.safeDnsLookup, headers:{'User-Agent':'Mozilla/5.0 (SmartTV; NetCast) AppleWebKit/534.34',Accept:'*/*'}}, res => {
       response = res;
       if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location && redirects > 0) {
         const next = new URL(res.headers.location, target).toString();
@@ -323,8 +343,10 @@ async function dispose(id) {
   if (session.child.exitCode === null) session.child.kill('SIGKILL');
   await fs.promises.rm(session.dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 }).catch(() => {});
 }
-async function prepare(owner, url, forceHls = false) {
+async function prepare(owner, rawUrl, forceHls = false) {
+  const url = unwrapStreamUrl(rawUrl);
   validUrl(url);
+  await require('./ott-api').assertSafeRemoteUrl(url);
   // Raw TS already requires packaging; FFmpeg discovers and converts its audio
   // in the same connection. A separate probe must not block live startup.
   const codec = forceHls ? 'auto' : await probe(url);

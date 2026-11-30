@@ -119,29 +119,164 @@ function clearLoginFailures(req, scope) {
   loginFailures.delete(scope + ':' + clientIpOf(req));
 }
 
-function isBlockedInternalUrl(rawUrl) {
+function isProdRuntime() {
+  return Boolean(process.env.RENDER || process.env.RAILWAY_ENVIRONMENT || process.env.NODE_ENV === 'production' || process.env.MONGODB_URI);
+}
+
+function isBlockedIpv4Octets(a, b, blockLoopback) {
+  if (!Number.isInteger(a) || !Number.isInteger(b) || a < 0 || a > 255 || b < 0 || b > 255) return true;
+  if (a === 0 || a === 10 || a >= 224) return true;
+  if (a === 169 && b === 254) return true;
+  if (a === 172 && b >= 16 && b <= 31) return true;
+  if (a === 192 && b === 168) return true;
+  if (a === 100 && b >= 64 && b <= 127) return true;
+  if (blockLoopback && a === 127) return true;
+  return false;
+}
+
+function isBlockedIpAddress(rawIp, blockLoopback) {
+  const ip = String(rawIp || '').trim().toLowerCase().replace(/^\[|\]$/g, '').replace(/%.*$/, '');
+  if (!ip) return true;
+  const m4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(ip);
+  if (m4) {
+    const oct = [Number(m4[1]), Number(m4[2]), Number(m4[3]), Number(m4[4])];
+    if (oct.some(n => n > 255)) return true;
+    return isBlockedIpv4Octets(oct[0], oct[1], blockLoopback);
+  }
+  if (ip === '::') return true;
+  if (ip === '::1' || ip === '0:0:0:0:0:0:0:1') return Boolean(blockLoopback);
+  if (/^fe[89ab][0-9a-f]:/i.test(ip) || /^f[cd][0-9a-f]{2}:/i.test(ip) || /^ff[0-9a-f]{2}:/i.test(ip)) return true;
+  const mappedDot = /^::ffff:(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/i.exec(ip);
+  if (mappedDot) {
+    const oct = [Number(mappedDot[1]), Number(mappedDot[2]), Number(mappedDot[3]), Number(mappedDot[4])];
+    if (oct.some(n => n > 255)) return true;
+    return isBlockedIpv4Octets(oct[0], oct[1], blockLoopback);
+  }
+  const mappedHex = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/i.exec(ip);
+  if (mappedHex) {
+    const hi = parseInt(mappedHex[1], 16);
+    return isBlockedIpv4Octets((hi >> 8) & 0xff, hi & 0xff, blockLoopback);
+  }
+  return false;
+}
+
+function unwrapNestedStreamUrl(rawUrl) {
+  let cur = String(rawUrl || '').trim();
+  for (let depth = 0; depth < 5; depth++) {
+    if (cur.indexOf('api/ott/stream') === -1 || cur.indexOf('url=') === -1) break;
+    try {
+      const u = new URL(cur, 'http://localhost');
+      const inner = u.searchParams.get('url');
+      if (!inner || inner === cur) break;
+      cur = String(inner).trim();
+    } catch (e) {
+      break;
+    }
+  }
+  return cur;
+}
+
+function isBlockedInternalUrl(rawUrl, options) {
   try {
-    const parsed = new URL(String(rawUrl || '').trim());
+    const unwrapped = unwrapNestedStreamUrl(rawUrl);
+    if (!unwrapped) return true;
+    if (/^https?:\/\/(?:[^/@?#]+@)?(?:\d+|0x[0-9a-f]+|0[0-7]+(?:\.0[0-7]+)*)(?::\d+)?(?:[/?#]|$)/i.test(unwrapped)) return true;
+    const parsed = new URL(unwrapped);
     if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return true;
     const host = String(parsed.hostname || '').toLowerCase().replace(/^\[|\]$/g, '');
     if (!host) return true;
-    if (host === '0.0.0.0' || host === '::1' || host === '::' || /^fe80:/i.test(host) || /^fc00:/i.test(host) || /^fd00:/i.test(host)) return true;
-    const isProd = Boolean(process.env.RENDER || process.env.MONGODB_URI);
-    if (isProd && (host === 'localhost' || host.endsWith('.local') || host.endsWith('.internal') || /^127\./.test(host))) return true;
-    const m4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
-    if (m4) {
-      const a = Number(m4[1]), b = Number(m4[2]);
-      if (a === 10) return true;
-      if (a === 169 && b === 254) return true;
-      if (a === 172 && b >= 16 && b <= 31) return true;
-      if (a === 192 && b === 168) return true;
-      if (a === 100 && b >= 64 && b <= 127) return true;
-      if (isProd && a === 127) return true;
+    const blockLoopback = Boolean((options && options.alwaysBlockLoopback) || isProdRuntime());
+    if (host.endsWith('.local') || host.endsWith('.internal') || host === 'metadata.google.internal' || host === 'metadata') return true;
+    if (host === 'localhost' || host.endsWith('.localhost')) return blockLoopback;
+    if (host.indexOf(':') !== -1 || /^(\d{1,3}\.){3}\d{1,3}$/.test(host) || /^\d+$/.test(host) || /^0x[0-9a-f]+$/i.test(host)) {
+      if (/^\d+$/.test(host) || /^0x[0-9a-f]+$/i.test(host)) return true;
+      return isBlockedIpAddress(host, blockLoopback);
     }
     return false;
   } catch (e) {
     return true;
   }
+}
+
+function safeDnsLookup(hostname, options, callback) {
+  if (typeof options === 'function') {
+    callback = options;
+    options = {};
+  }
+  const cleanHost = String(hostname || '').toLowerCase().replace(/^\[|\]$/g, '');
+  const isLocalLiteral = cleanHost === '127.0.0.1' || cleanHost === 'localhost' || cleanHost === '::1';
+  const blockLoopback = isLocalLiteral ? isProdRuntime() : true;
+  if (isLocalLiteral && blockLoopback) {
+    const err = new Error('Dirección interna bloqueada');
+    err.code = 'EBLOCKED';
+    return callback(err);
+  }
+  require('node:dns').lookup(hostname, Object.assign({}, options, { all: true }), (err, addresses) => {
+    if (err) return callback(err);
+    const list = Array.isArray(addresses) ? addresses : (addresses ? [{ address: addresses, family: 4 }] : []);
+    if (!list.length) {
+      const noAddr = new Error('Sin dirección IP válida');
+      noAddr.code = 'ENOTFOUND';
+      return callback(noAddr);
+    }
+    for (let i = 0; i < list.length; i++) {
+      if (isBlockedIpAddress(list[i].address, blockLoopback)) {
+        const blocked = new Error('Dirección privada o interna bloqueada');
+        blocked.code = 'EBLOCKED';
+        return callback(blocked);
+      }
+    }
+    if (options && options.all) return callback(null, list);
+    return callback(null, list[0].address, list[0].family || 4);
+  });
+}
+
+async function assertSafeRemoteUrl(rawUrl) {
+  const clean = unwrapNestedStreamUrl(rawUrl);
+  if (isBlockedInternalUrl(clean)) throw new Error('Dirección interna o privada no permitida');
+  const parsed = new URL(clean);
+  const host = String(parsed.hostname || '').toLowerCase().replace(/^\[|\]$/g, '');
+  if (host === '127.0.0.1' || host === 'localhost' || host === '::1') {
+    if (isProdRuntime()) throw new Error('Dirección interna no permitida');
+    return clean;
+  }
+  if (/^(\d{1,3}\.){3}\d{1,3}$/.test(host) || host.indexOf(':') !== -1) {
+    if (isBlockedIpAddress(host, true)) throw new Error('Dirección privada no permitida');
+    return clean;
+  }
+  let records;
+  try {
+    records = await require('node:dns').promises.lookup(host, { all: true });
+  } catch (dnsErr) {
+    if (dnsErr && dnsErr.code === 'EBLOCKED') throw dnsErr;
+    return clean;
+  }
+  for (const r of (records || [])) {
+    if (isBlockedIpAddress(r.address, true)) {
+      throw new Error('El dominio resuelve a una dirección privada bloqueada');
+    }
+  }
+  return clean;
+}
+
+function sanitizeDeviceId(raw) {
+  return String(raw || '').trim().replace(/[\u0000-\u001f\u007f<>'"]/g, '').slice(0, 128);
+}
+
+function sanitizeDeviceText(raw, fallback) {
+  const cleaned = String(raw || '').replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 60);
+  return cleaned || (fallback || '');
+}
+
+function isRecoverableTlsCertError(err) {
+  if (!err || process.env.STRICT_UPSTREAM_TLS === '1') return false;
+  const code = String(err.code || '');
+  return code === 'CERT_HAS_EXPIRED' ||
+    code === 'DEPTH_ZERO_SELF_SIGNED_CERT' ||
+    code === 'SELF_SIGNED_CERT_IN_CHAIN' ||
+    code === 'UNABLE_TO_VERIFY_LEAF_SIGNATURE' ||
+    code === 'UNABLE_TO_GET_ISSUER_CERT_LOCALLY' ||
+    code === 'ERR_TLS_CERT_ALTNAME_INVALID';
 }
 
 function sign(uid) {
@@ -231,13 +366,23 @@ async function json(res, code, obj) {
   res.end(JSON.stringify(obj));
 }
 async function fetchText(url) {
-  const ctl = new AbortController();
-  const t = setTimeout(() => ctl.abort(), 20000);
-  try {
-    const r = await fetch(url, { signal: ctl.signal, headers: { 'User-Agent': 'OTT-TV/1.0' } });
-    if (!r.ok) throw new Error('HTTP ' + r.status);
-    return await r.text();
-  } finally { clearTimeout(t); }
+  let currentUrl = unwrapNestedStreamUrl(url);
+  for (let hop = 0; hop <= 5; hop++) {
+    await assertSafeRemoteUrl(currentUrl);
+    const ctl = new AbortController();
+    const t = setTimeout(() => ctl.abort(), 20000);
+    try {
+      const r = await fetch(currentUrl, { signal: ctl.signal, redirect: 'manual', headers: { 'User-Agent': 'OTT-TV/1.0' } });
+      if (r.status >= 300 && r.status < 400 && r.headers.get('location')) {
+        if (hop === 5) throw new Error('Demasiadas redirecciones');
+        currentUrl = new URL(r.headers.get('location'), currentUrl).toString();
+        continue;
+      }
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      return await r.text();
+    } finally { clearTimeout(t); }
+  }
+  throw new Error('Demasiadas redirecciones');
 }
 
 const m3uCache = new Map(); // key: url, value: { text, ts }
@@ -252,6 +397,10 @@ async function getCachedOrFetchText(url, forceFresh = false) {
     }
   }
   const text = await fetchText(url);
+  if (m3uCache.size >= 64) {
+    const oldest = m3uCache.keys().next().value;
+    if (oldest) m3uCache.delete(oldest);
+  }
   m3uCache.set(url, { text, ts: now });
   return text;
 }
@@ -359,26 +508,39 @@ function mergePlaylistSource(existing, incoming) {
   return { channels: groups.flatMap(group => buckets.get(group)), added, updated };
 }
 
+function sanitizeM3uAttr(v) {
+  return String(v || '').replace(/"/g, '%22').replace(/[\r\n]/g, '').trim();
+}
+
+function sanitizeM3uLine(v) {
+  return String(v || '').replace(/[\r\n]+/g, ' ').trim();
+}
+
 function serializeChannelsToM3u(channels) {
   let m3u = '#EXTM3U\n';
   const leakedAttrRe = /^[^"]*"(?:\s+[a-z-]+="[^"]*")*,\s*/i;
   for (const c of (channels || [])) {
-    let cleanName = String(c.name || 'Canal').trim();
+    let cleanName = sanitizeM3uLine(c.name || 'Canal');
     while (leakedAttrRe.test(cleanName)) {
       cleanName = cleanName.replace(leakedAttrRe, '').trim();
     }
+    const cleanLogo = sanitizeM3uAttr(c.logo);
+    const cleanGroup = sanitizeM3uLine(c.group).replace(/"/g, "'");
+    const cleanSubs = sanitizeM3uAttr(c.subs);
+    const cleanUrl = sanitizeM3uLine(c.url);
+    if (!cleanUrl) continue;
     const addedAttr = c.addedAt && Number.isFinite(Date.parse(c.addedAt)) ? ` added-at="${new Date(c.addedAt).toISOString()}"` : '';
-    const logoAttr = c.logo ? ` tvg-logo="${c.logo}"` : '';
-    const seriesLogoAttr = c.seriesLogo ? ` series-logo="${String(c.seriesLogo).replace(/"/g, '%22').replace(/[\r\n]/g, '')}"` : '';
-    const seriesPosterAttr = c.seriesPoster ? ` series-poster="${String(c.seriesPoster).replace(/"/g, '%22').replace(/[\r\n]/g, '')}"` : '';
-    const groupAttr = c.group ? ` group-title="${c.group}"` : '';
+    const logoAttr = cleanLogo ? ` tvg-logo="${cleanLogo}"` : '';
+    const seriesLogoAttr = c.seriesLogo ? ` series-logo="${sanitizeM3uAttr(c.seriesLogo)}"` : '';
+    const seriesPosterAttr = c.seriesPoster ? ` series-poster="${sanitizeM3uAttr(c.seriesPoster)}"` : '';
+    const groupAttr = cleanGroup ? ` group-title="${cleanGroup}"` : '';
     const adultAttr = c.adult ? ' adult="1"' : '';
-    const subAttr = c.subs ? ` sub-tracks="${c.subs}"` : '';
+    const subAttr = cleanSubs ? ` sub-tracks="${cleanSubs}"` : '';
     m3u += `#EXTINF:-1${addedAttr}${logoAttr}${seriesLogoAttr}${seriesPosterAttr}${groupAttr}${adultAttr}${subAttr},${cleanName}\n`;
-    if (c.group) m3u += `#EXTGRP:${c.group}\n`;
-    if (c.logo) m3u += `#EXTIMG:${c.logo}\n`;
-    if (c.subs) m3u += `#EXTSUB:${c.subs}\n`;
-    m3u += `${c.url}\n`;
+    if (cleanGroup) m3u += `#EXTGRP:${cleanGroup}\n`;
+    if (cleanLogo) m3u += `#EXTIMG:${cleanLogo}\n`;
+    if (cleanSubs) m3u += `#EXTSUB:${cleanSubs}\n`;
+    m3u += `${cleanUrl}\n`;
   }
   return m3u;
 }
@@ -870,10 +1032,10 @@ async function handle(req, res, pathname, query, body) {
 
   // ---- TV: GENERAR O CONSULTAR CÓDIGO DE ACTIVACIÓN DE 12 HORAS ----
   if (pathname === '/api/ott/code/generate' && req.method === 'POST') {
-    const devId = String(body.deviceId || '').trim();
+    const devId = sanitizeDeviceId(body.deviceId);
     if (!devId) return json(res, 400, { ok: false, error: 'Falta deviceId' });
-    const name = String(body.name || body.platform || 'SmartTV').trim().slice(0, 60) || 'SmartTV';
-    const platform = String(body.platform || '').slice(0, 60);
+    const name = sanitizeDeviceText(body.name || body.platform, 'SmartTV');
+    const platform = sanitizeDeviceText(body.platform, '');
 
     const now = Date.now();
     const allCodes = await cols.codes.find({});
@@ -1004,10 +1166,10 @@ async function handle(req, res, pathname, query, body) {
     if (!user) return json(res, 401, { ok: false, error: 'no-user' });
     const block = expired(user);
     if (block) return json(res, 403, { ok: false, error: 'Cuenta ' + block + '. Contacta a tu proveedor.' });
-    const devId = String(body.deviceId || '').trim();
+    const devId = sanitizeDeviceId(body.deviceId);
     if (!devId) return json(res, 400, { ok: false, error: 'Falta deviceId' });
-    const name = String(body.name || body.platform || 'SmartTV').trim().slice(0, 60) || 'SmartTV';
-    const platform = String(body.platform || '').slice(0, 60);
+    const name = sanitizeDeviceText(body.name || body.platform, 'SmartTV');
+    const platform = sanitizeDeviceText(body.platform, '');
     const prev = await findById(cols.devices, devId);
     if (prev && String(prev.userId) !== String(uid)) return json(res, 403, { ok: false, error: 'Dispositivo de otro usuario. Contacta a tu proveedor para reasignarlo.' });
 
@@ -1058,7 +1220,6 @@ async function handle(req, res, pathname, query, body) {
     const dev = await findById(cols.devices, devId);
     const pls = await cols.playlists.find({}, PLAYLIST_METADATA_PROJECTION);
     const devPls = (dev && dev.playlists ? dev.playlists : []).map(String);
-    await ensurePlaylistRecentMetadata(cols, pls, devPls);
     const mine = buildAssignedPlaylists(pls, devPls);
     return json(res, 200, { ok: true, device: { id: dev._id, name: dev.name }, playlists: mine,
       paymentDueDate: dev.paymentDueDate || '', subscription: await deviceSubscription(cols, dev, user), serverDate: require('./payment-ledger').limaDate() });
@@ -1090,7 +1251,6 @@ async function handle(req, res, pathname, query, body) {
       await a.cols.devices.updateOne({ _id: a.dev._id }, { $set: { lastSeen: store.nowIso() } });
     }
     const pls = await a.cols.playlists.find({}, PLAYLIST_METADATA_PROJECTION);
-    await ensurePlaylistRecentMetadata(a.cols, pls, devPls);
     const mine = buildAssignedPlaylists(pls, devPls);
     const resp = { ok: true, playlists: mine, paymentDueDate: a.dev.paymentDueDate || '', subscription: await deviceSubscription(a.cols, a.dev, a.user),
       serverDate: require('./payment-ledger').limaDate() };
@@ -1125,7 +1285,7 @@ async function handle(req, res, pathname, query, body) {
   if ((pathname === '/api/ott/m3u' || pathname === '/api/ott/epg') && req.method === 'GET') {
     const a = await authedDevice(body, query);
     if (a.err) return json(res, 401, { ok: false, error: a.err });
-    const pl = await findById(a.cols.playlists, query.pid, { _id: 1, url: 1, epgUrl: 1, expiresAt: 1, updatedAt: 1, created: 1 });
+    const pl = await findById(a.cols.playlists, query.pid, { _id: 1, name: 1, url: 1, epgUrl: 1, expiresAt: 1, recentAdditions: 1, updatedAt: 1, created: 1 });
     const devPls = (a.dev.playlists || []).map(String);
     if (!pl || devPls.indexOf(String(pl._id)) < 0) return json(res, 403, { ok: false, error: 'No asignada' });
     if (playlistExpired(pl)) return json(res, 410, { ok: false, error: 'Lista expirada' });
@@ -1143,6 +1303,12 @@ async function handle(req, res, pathname, query, body) {
           text = content.customM3u;
           const rev = String(content.updatedAt || content.created || '');
           cached = cachePlaylistContent(id, rev, text);
+          if (!Array.isArray(pl.recentAdditions)) {
+            try {
+              const summary = summarizePlaylistAdditions(parseM3uText(text).channels, pl.name || '');
+              Promise.resolve(a.cols.playlists.updateOne({ _id: pl._id }, { $set: { recentAdditions: summary.recentAdditions, seriesLatest: summary.seriesLatest } })).catch(() => {});
+            } catch (eBackfill) {}
+          }
         }
       }
       if (text) {
@@ -1204,14 +1370,9 @@ function fetchWithRedirects(targetUrl, options, maxRedirects, callback) {
     return callback(new Error('Demasiadas redirecciones'));
   }
 
-  // Desempaquetar si viene envuelto en /api/ott/stream?url=
-  let cleanUrl = targetUrl;
-  if (cleanUrl.indexOf('api/ott/stream') !== -1 && cleanUrl.indexOf('url=') !== -1) {
-    try {
-      const u = new URL(cleanUrl, 'http://localhost');
-      const inner = u.searchParams.get('url');
-      if (inner) cleanUrl = inner;
-    } catch (eU) {}
+  const cleanUrl = unwrapNestedStreamUrl(targetUrl);
+  if (isBlockedInternalUrl(cleanUrl)) {
+    return callback(new Error('URL interna o privada no permitida'));
   }
 
   try {
@@ -1220,29 +1381,48 @@ function fetchWithRedirects(targetUrl, options, maxRedirects, callback) {
     const mod = isHttps ? require('https') : require('http');
     const reqHeaders = Object.assign({
       'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
-    }, options.headers || {});
+    }, (options && options.headers) || {});
 
-    const req = mod.request(cleanUrl, {
-      method: options.method || 'GET',
-      headers: reqHeaders,
-      rejectUnauthorized: false,
-      timeout: options.timeout || 30000
-    }, (res) => {
-      // Manejar redirecciones 301, 302, 303, 307, 308
-      if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
-        const redirectUrl = new URL(res.headers.location, cleanUrl).toString();
-        res.resume();
-        return fetchWithRedirects(redirectUrl, options, maxRedirects - 1, callback);
-      }
-      callback(null, res, req, cleanUrl);
-    });
+    const sendReq = (allowInsecureTls) => {
+      let settled = false;
+      const done = (err, upRes, upReq, finalUrl) => {
+        if (settled) return;
+        settled = true;
+        callback(err, upRes, upReq, finalUrl);
+      };
+      const req = mod.request(cleanUrl, {
+        method: (options && options.method) || 'GET',
+        headers: reqHeaders,
+        lookup: safeDnsLookup,
+        rejectUnauthorized: !allowInsecureTls,
+        timeout: (options && options.timeout) || 30000
+      }, (res) => {
+        if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
+          const redirectUrl = new URL(res.headers.location, cleanUrl).toString();
+          res.resume();
+          if (isBlockedInternalUrl(redirectUrl)) {
+            return done(new Error('Redirección interna bloqueada'));
+          }
+          settled = true;
+          return fetchWithRedirects(redirectUrl, options, maxRedirects - 1, callback);
+        }
+        done(null, res, req, cleanUrl);
+      });
 
-    req.on('error', (err) => callback(err));
-    req.on('timeout', () => {
-      try { req.destroy(); } catch (e) {}
-      callback(new Error('Timeout de conexion'));
-    });
-    req.end();
+      req.on('error', (err) => {
+        if (isHttps && !allowInsecureTls && isRecoverableTlsCertError(err)) {
+          settled = true;
+          return sendReq(true);
+        }
+        done(err);
+      });
+      req.on('timeout', () => {
+        try { req.destroy(); } catch (e) {}
+        done(new Error('Timeout de conexion'));
+      });
+      req.end();
+    };
+    sendReq(false);
   } catch (err) {
     callback(err);
   }
@@ -1253,8 +1433,9 @@ function fetchWithRedirects(targetUrl, options, maxRedirects, callback) {
     return json(res, 200, {ok:true, tracks:[], audioTracks:[], nativeOnly:true});
   }
   if (pathname === '/api/ott/audio-tracks' && req.method === 'GET') {
-    const target = String(query.url || '').trim();
+    const target = unwrapNestedStreamUrl(query.url || '');
     if (!target) return json(res, 400, { ok: false, error: 'Falta url' });
+    if (isBlockedInternalUrl(target)) return json(res, 400, { ok: false, error: 'URL no permitida' });
     try {
       const result = await require('./android-audio').probeTracks(target);
       return json(res, 200, { ok: true, audioTracks: result.audioTracks || [], duration: result.duration || 0 });
@@ -1270,11 +1451,14 @@ function fetchWithRedirects(targetUrl, options, maxRedirects, callback) {
     return res.end(saved.text);
   }
   if (pathname === '/api/ott/subtitles' && req.method === 'GET') {
-    const target = String(query.url || '').trim();
+    const target = unwrapNestedStreamUrl(query.url || '');
     let parsed;
     try { parsed = new URL(target); } catch (e) { return json(res, 400, {ok:false,error:'URL inválida'}); }
     if (!/^https?:$/.test(parsed.protocol) || !/\.(srt|vtt)$/i.test(parsed.pathname)) {
       return json(res, 422, {ok:false,error:'Usa una pista nativa de la TV o un archivo externo SRT/VTT preparado.'});
+    }
+    if (isBlockedInternalUrl(target)) {
+      return json(res, 400, {ok:false,error:'URL no permitida'});
     }
     let finished = false, request, upstream, chunks = [], bytes = 0;
     function fail(code) {
@@ -1909,7 +2093,7 @@ function handleStream(req, res, query) {
     return res.end();
   }
 
-  const targetUrl = String(query.url || '').trim();
+  const targetUrl = unwrapNestedStreamUrl(query.url || '');
   if (!targetUrl || (targetUrl.indexOf('http://') !== 0 && targetUrl.indexOf('https://') !== 0) || isBlockedInternalUrl(targetUrl)) {
     res.writeHead(400, { 'Content-Type': 'text/plain', 'Access-Control-Allow-Origin': '*' });
     return res.end('Invalid URL');
@@ -1930,26 +2114,33 @@ function handleStream(req, res, query) {
     headers['range'] = req.headers.range;
   }
 
+  const allowInsecure = query._insecureTls === '1';
   const clientReq = mod.request(targetUrl, {
     method: req.method === 'HEAD' ? 'HEAD' : 'GET',
     headers,
-    rejectUnauthorized: false,
+    lookup: safeDnsLookup,
+    rejectUnauthorized: !allowInsecure,
     timeout: 30000
   }, (upRes) => {
     upRes.on('error', (err) => {
       console.error('[StreamProxy Upstream Error]:', err.message);
       try { res.destroy(); } catch (e) {}
     });
-    if (upRes.statusCode >= 300 && upRes.statusCode < 400 && upRes.headers.location) {
+    if (upRes.statusCode >= 300 && upRes.statusCode < 400 && upRes.headers.location && (query._redirectDepth || 0) < 6) {
       try {
         upRes.resume();
         const { URL } = require('url');
         const redirectUrl = new URL(upRes.headers.location, targetUrl).href;
+        if (isBlockedInternalUrl(redirectUrl)) {
+          res.writeHead(400, { 'Content-Type': 'text/plain', 'Access-Control-Allow-Origin': '*' });
+          return res.end('Invalid redirect URL');
+        }
         return handleStream(req, res, {
           url: redirectUrl,
           manifestOnly: query.manifestOnly,
           httpSegments: query.httpSegments,
-          _variantDepth: query._variantDepth
+          _variantDepth: query._variantDepth,
+          _redirectDepth: (query._redirectDepth || 0) + 1
         });
       } catch (e) {}
     }
@@ -1962,8 +2153,24 @@ function handleStream(req, res, query) {
 
     if (isM3u8) {
       let m3uData = '';
-      upRes.on('data', (chunk) => { m3uData += chunk; });
+      let m3uBytes = 0;
+      let m3uAborted = false;
+      upRes.on('data', (chunk) => {
+        if (m3uAborted) return;
+        m3uBytes += Buffer.isBuffer(chunk) ? chunk.length : Buffer.byteLength(String(chunk));
+        if (m3uBytes > 8 * 1024 * 1024) {
+          m3uAborted = true;
+          try { upRes.destroy(); } catch (e) {}
+          if (!res.headersSent) {
+            res.writeHead(413, { 'Content-Type': 'text/plain', 'Access-Control-Allow-Origin': '*' });
+            res.end('Manifest too large');
+          }
+          return;
+        }
+        m3uData += chunk;
+      });
       upRes.on('end', () => {
+        if (m3uAborted) return;
         if (m3uData.indexOf('#EXTM3U') === -1 && m3uData.length > 0 && m3uData.charCodeAt(0) === 0x47) {
           res.writeHead(200, {
             'Content-Type': 'video/mp2t',
@@ -2192,10 +2399,13 @@ function handleStream(req, res, query) {
   });
 
   clientReq.on('error', (err) => {
+    if (isHttps && !allowInsecure && !res.headersSent && isRecoverableTlsCertError(err)) {
+      return handleStream(req, res, Object.assign({}, query, { url: targetUrl, _insecureTls: '1' }));
+    }
     console.error('[StreamProxy Error]:', err.message, targetUrl);
     if (!res.headersSent) {
-      res.writeHead(502, { 'Content-Type': 'text/plain; charset=utf-8', 'Access-Control-Allow-Origin': '*' });
-      res.end('Error al conectar con el stream: ' + err.message);
+      res.writeHead(err && err.code === 'EBLOCKED' ? 400 : 502, { 'Content-Type': 'text/plain; charset=utf-8', 'Access-Control-Allow-Origin': '*' });
+      res.end(err && err.code === 'EBLOCKED' ? 'Invalid URL' : ('Error al conectar con el stream: ' + err.message));
     }
   });
 
@@ -2207,4 +2417,4 @@ function handleStream(req, res, query) {
   clientReq.end();
 }
 
-module.exports = { handle, handleStream, isAdminRequest, isBlockedInternalUrl, normalizeColor, normalizeBadge, normalizeExpires, playlistExpired, summarizePlaylistAdditions, HALLOWEEN_ORANGE };
+module.exports = { handle, handleStream, isAdminRequest, isBlockedInternalUrl, isBlockedIpAddress, unwrapNestedStreamUrl, safeDnsLookup, assertSafeRemoteUrl, normalizeColor, normalizeBadge, normalizeExpires, playlistExpired, summarizePlaylistAdditions, HALLOWEEN_ORANGE };
