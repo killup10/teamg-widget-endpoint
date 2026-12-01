@@ -47,9 +47,10 @@ input[type=color]{padding:2px;width:44px;height:34px;vertical-align:middle}
     <input id="pid" type="hidden" />
     <button id="btnP">Agregar</button>
     <button id="btnHalloween" class="ghost" title="Rellena especial Halloween naranja">🎃 Halloween</button>
+    <button id="btnNavidad" class="ghost" title="Rellena Especial Navidad rojo para todos los planes">🎄 Navidad</button>
     <button id="btnPCancel" class="ghost" style="display:none">Cancelar edición</button>
     <span class="small" id="pmsg"></span>
-    <p class="small">Las playlists normales usan el estilo visual estándar. Pulsa <b>🎃 Halloween</b> para aplicar el naranja exclusivo y auto-caducidad.</p>
+    <p class="small">Las playlists normales usan el estilo visual estándar. Pulsa <b>🎃 Halloween</b> o <b>🎄 Navidad</b> para aplicar su color exclusivo y auto-caducidad.</p>
     <table id="tP"></table>
   </div>
   <div class="card"><h2>Dispositivos y asignación</h2>
@@ -123,7 +124,7 @@ function bind(o){
     document.getElementById("pn").value=pl.name||"";
     document.getElementById("pu").value=pl.url||"";
     document.getElementById("pe").value=pl.epgUrl||"";
-    document.getElementById("pc").value=/halloween/i.test(pl.name||"")?"#ff6a00":"";
+    document.getElementById("pc").value=/navidad/i.test(pl.name||"")?"#e11d48":(/halloween/i.test(pl.name||"")?"#ff6a00":"");
     document.getElementById("pb").value=pl.badge||"";
     document.getElementById("px").value=pl.expiresAt||"";
     document.getElementById("btnP").textContent="Guardar";
@@ -158,6 +159,18 @@ document.getElementById("btnHalloween").onclick=function(){
   document.getElementById("btnP").textContent="Agregar";
   document.getElementById("btnPCancel").style.display="";
   document.getElementById("pmsg").textContent="Preset Halloween listo: pega la URL M3U y pulsa Agregar.";
+  document.getElementById("pu").focus();
+};
+document.getElementById("btnNavidad").onclick=function(){
+  var d=new Date(),y=d.getMonth()>=9?d.getFullYear()+1:d.getFullYear();
+  document.getElementById("pid").value="";
+  document.getElementById("pn").value="🎄 Especial Navidad";
+  document.getElementById("pc").value="#e11d48";
+  document.getElementById("pb").value="NAVIDAD";
+  document.getElementById("px").value=y+"-01-07";
+  document.getElementById("btnP").textContent="Agregar";
+  document.getElementById("btnPCancel").style.display="";
+  document.getElementById("pmsg").textContent="Preset Navidad listo (todos los planes): pega la URL M3U y pulsa Agregar.";
   document.getElementById("pu").focus();
 };
 document.getElementById("btnU").onclick=function(){

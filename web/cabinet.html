@@ -638,6 +638,7 @@ function render() {
       CURRENT_PL = null;
       OPENFU = null;
       render();
+      if (x === "Playlists" || x === "Devices") refresh();
     };
     t.appendChild(b);
   });
@@ -908,9 +909,14 @@ function renderPlaylistsList(a) {
     "<input id='pb' type='hidden' value=''/> " +
     "<input id='px' type='hidden' value=''/> " +
     "<input id='pid' type='hidden'/> " +
-    "<button class='act green' id='bp'>Agregar</button> <button class='act' id='bh'>🎃 Halloween</button> <button class='act' id='bc' style='display:none'>Cancelar</button> <span class='small' id='pm'></span>" +
-    "<div class='small' style='margin-top:4px;color:#8fa0b5;'>Las playlists normales usan el estilo estándar. El botón <b>🎃 Halloween</b> aplica el naranja exclusivo y auto-caducidad.</div><br/><table><tr><th>Nombre</th><th>URL</th><th>Marca</th><th>Acciones</th></tr>";
-  DATA.playlists.forEach(function(p) {
+    "<button class='act green' id='bp'>Agregar</button> <button class='act' id='bh'>🎃 Halloween</button> <button class='act' id='bn'>🎄 Navidad</button> <button class='act' id='bref' title='Recargar listas desde el servidor'>↻ Actualizar</button> <button class='act' id='bc' style='display:none'>Cancelar</button> <span class='small' id='pm'></span>" +
+    "<div class='small' style='margin-top:4px;color:#8fa0b5;'>Las playlists normales usan el estilo estándar. Los botones <b>🎃 Halloween</b> y <b>🎄 Navidad</b> aplican su color exclusivo y auto-caducidad.</div><br/><table><tr><th>Nombre</th><th>URL</th><th>Marca</th><th>Acciones</th></tr>";
+  var sortedPls = (DATA.playlists || []).slice().sort(function(aPl, bPl) {
+    var aSp = !aPl.expired && (/navidad|halloween/i.test(aPl.name || "") || aPl.badge === "NAVIDAD" || aPl.badge === "HALLOWEEN") ? 1 : 0;
+    var bSp = !bPl.expired && (/navidad|halloween/i.test(bPl.name || "") || bPl.badge === "NAVIDAD" || bPl.badge === "HALLOWEEN") ? 1 : 0;
+    return bSp - aSp;
+  });
+  sortedPls.forEach(function(p) {
     var dot = p.color ? "<span class='dot' style='background:" + esc(p.color) + "'></span>" : "";
     var badge = p.badge ? "<span class='pill" + (p.expired ? " exp" : "") + "'>" + esc(p.badge) + "</span>" : "";
     var exp = p.expiresAt ? "<div class='small'>⏳ " + esc(p.expiresAt) + (p.expired ? " · expirada" : "") + "</div>" : "";
@@ -984,6 +990,25 @@ function renderPlaylistsList(a) {
     document.getElementById("pu").focus();
   };
 
+  document.getElementById("bn").onclick = function() {
+    document.getElementById("bc").onclick();
+    var d = new Date(), y = d.getMonth() >= 9 ? d.getFullYear() + 1 : d.getFullYear();
+    document.getElementById("pid").value = "";
+    document.getElementById("pn").value = "🎄 Especial Navidad";
+    document.getElementById("pc").value = "#e11d48";
+    document.getElementById("pb").value = "NAVIDAD";
+    document.getElementById("px").value = y + "-01-07";
+    document.getElementById("bp").textContent = "Agregar";
+    document.getElementById("bc").style.display = "";
+    document.getElementById("pm").textContent = "Preset Navidad listo (todos los planes): pega la URL M3U y pulsa Agregar.";
+    document.getElementById("pu").focus();
+  };
+
+  document.getElementById("bref").onclick = function() {
+    document.getElementById("pm").textContent = "Actualizando listas...";
+    refresh();
+  };
+
   bindDel("dp", "playlist");
 
   var eb = document.querySelectorAll("[data-edit-pl]");
@@ -1010,7 +1035,7 @@ function renderPlaylistsList(a) {
       document.getElementById("pn").value = pl.name || "";
       document.getElementById("pu").value = pl.url || "";
       document.getElementById("pe").value = pl.epgUrl || "";
-      document.getElementById("pc").value = /halloween/i.test(pl.name || "") ? "#ff6a00" : "";
+      document.getElementById("pc").value = /navidad/i.test(pl.name || "") ? "#e11d48" : (/halloween/i.test(pl.name || "") ? "#ff6a00" : "");
       document.getElementById("pb").value = pl.badge || "";
       document.getElementById("px").value = pl.expiresAt || "";
       document.getElementById("bp").textContent = sourceOnly ? "Guardar M3U" : "Guardar nombre";

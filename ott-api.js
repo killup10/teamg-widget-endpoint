@@ -726,6 +726,7 @@ function serializeChannelsToM3u(channels) {
 
 
 const HALLOWEEN_ORANGE = '#ff6a00';
+const NAVIDAD_RED = '#e11d48';
 
 function normalizeColor(v) {
   const s = String(v || '').trim();
@@ -773,9 +774,11 @@ async function findById(col, id, projection) {
 }
 
 const isHalloween = (p) => /halloween/i.test((p && p.name) || '') || /halloween/i.test((p && p.badge) || '');
+const isNavidad = (p) => /navidad/i.test((p && p.name) || '') || /navidad/i.test((p && p.badge) || '');
+const isAutoAllPlansPlaylist = (p) => Boolean(p && !playlistExpired(p) && (p.allPlans === true || isNavidad(p)));
 const RECENT_ADDITIONS_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
 const SERIES_LATEST_WINDOW_MS = 30 * 24 * 60 * 60 * 1000;
-const PLAYLIST_METADATA_PROJECTION = { _id: 1, name: 1, epgUrl: 1, color: 1, badge: 1, expiresAt: 1, seriesCovers: 1, recentAdditions: 1, seriesLatest: 1 };
+const PLAYLIST_METADATA_PROJECTION = { _id: 1, name: 1, epgUrl: 1, color: 1, badge: 1, expiresAt: 1, allPlans: 1, seriesCovers: 1, recentAdditions: 1, seriesLatest: 1 };
 
 function summaryStrHash(str) {
   let hash = 0;
@@ -1020,6 +1023,7 @@ async function deviceSubscription(cols, dev, user) {
 
 const pub = (p) => {
   const isHw = isHalloween(p);
+  const isNav = isNavidad(p);
   let color = normalizeColor(p.color);
   let badge = normalizeBadge(p.badge);
   if (!isHw) {
@@ -1028,6 +1032,13 @@ const pub = (p) => {
   } else {
     color = color || HALLOWEEN_ORANGE;
     badge = badge || 'HALLOWEEN';
+  }
+  if (!isNav) {
+    if (color === NAVIDAD_RED || color === '#e11d48') color = '';
+    if (/navidad/i.test(badge)) badge = '';
+  } else if (!isHw) {
+    color = color || NAVIDAD_RED;
+    badge = badge || 'NAVIDAD';
   }
   const seriesCovers = Array.isArray(p.seriesCovers) ? p.seriesCovers : [];
   if (seriesCovers.length === 0 && p.customM3u && typeof p.customM3u === 'string' && p.customM3u.length < 500000) {
@@ -1081,7 +1092,7 @@ async function ensurePlaylistRecentMetadata(cols, pls, devPls) {
   if (!cols || !cols.playlists || !Array.isArray(pls)) return;
   const assignedIds = new Set((devPls || []).map(String));
   for (const p of pls) {
-    if (!p || !assignedIds.has(String(p._id)) || playlistExpired(p)) continue;
+    if (!p || (!assignedIds.has(String(p._id)) && !isAutoAllPlansPlaylist(p)) || playlistExpired(p)) continue;
     if (Array.isArray(p.recentAdditions) && Array.isArray(p.seriesLatest)) continue;
     try {
       const full = await findById(cols.playlists, p._id, { _id: 1, name: 1, customM3u: 1 });
@@ -1104,7 +1115,7 @@ function buildCatalogShowcase(pls, devPls) {
   const seen = new Set();
 
   for (const rawPl of (pls || [])) {
-    if (!rawPl || rawPl.isMusic || playlistExpired(rawPl)) continue;
+    if (!rawPl || rawPl.isMusic || playlistExpired(rawPl) || isAutoAllPlansPlaylist(rawPl)) continue;
     const pid = String(rawPl._id || rawPl.id || '');
     if (!pid || pid === '__music' || assignedIds.has(pid)) continue;
     if (/\b(canales|tv\s*en\s*vivo|live\s*tv)\b/i.test(String(rawPl.name || ''))) continue;
@@ -1164,7 +1175,7 @@ function buildCatalogShowcase(pls, devPls) {
 
 function buildAssignedPlaylists(pls, devPls) {
   const ids = (devPls || []).map(String);
-  const mine = pls.filter((p) => ids.indexOf(String(p._id)) > -1 && !playlistExpired(p)).map(pub);
+  const mine = pls.filter((p) => (ids.indexOf(String(p._id)) > -1 || isAutoAllPlansPlaylist(p)) && !playlistExpired(p)).map(pub);
   if (ids.indexOf('__music') > -1) {
     mine.push({
       id: '__music',
@@ -1241,8 +1252,8 @@ async function handle(req, res, pathname, query, body) {
       await audio.stop(owner, String(body.sessionId || ''));
       return json(res, 200, { ok: true });
     }
-    const pl = await findById(cols.playlists, body.playlistId, { _id: 1, url: 1, expiresAt: 1, updatedAt: 1, created: 1 });
-    if (!pl || !(a.dev.playlists || []).map(String).includes(String(pl._id))) return json(res, 403, { ok: false, error: 'Lista no asignada' });
+    const pl = await findById(cols.playlists, body.playlistId, { _id: 1, name: 1, badge: 1, allPlans: 1, url: 1, expiresAt: 1, updatedAt: 1, created: 1 });
+    if (!pl || (!(a.dev.playlists || []).map(String).includes(String(pl._id)) && !isAutoAllPlansPlaylist(pl))) return json(res, 403, { ok: false, error: 'Lista no asignada' });
     if (playlistExpired(pl)) return json(res, 410, { ok: false, error: 'Lista expirada' });
     const url = String(body.url || '').trim();
     if (!/^https?:\/\//i.test(url) || url.length > 4096) return json(res, 400, { ok: false, error: 'Señal inválida' });
@@ -1533,9 +1544,9 @@ async function handle(req, res, pathname, query, body) {
   if ((pathname === '/api/ott/m3u' || pathname === '/api/ott/epg') && req.method === 'GET') {
     const a = await authedDevice(body, query);
     if (a.err) return json(res, 401, { ok: false, error: a.err });
-    const pl = await findById(a.cols.playlists, query.pid, { _id: 1, name: 1, url: 1, epgUrl: 1, expiresAt: 1, recentAdditions: 1, updatedAt: 1, created: 1 });
+    const pl = await findById(a.cols.playlists, query.pid, { _id: 1, name: 1, badge: 1, allPlans: 1, url: 1, epgUrl: 1, expiresAt: 1, recentAdditions: 1, updatedAt: 1, created: 1 });
     const devPls = (a.dev.playlists || []).map(String);
-    if (!pl || devPls.indexOf(String(pl._id)) < 0) return json(res, 403, { ok: false, error: 'No asignada' });
+    if (!pl || (devPls.indexOf(String(pl._id)) < 0 && !isAutoAllPlansPlaylist(pl))) return json(res, 403, { ok: false, error: 'No asignada' });
     if (playlistExpired(pl)) return json(res, 410, { ok: false, error: 'Lista expirada' });
     const isFresh = (query.refresh === '1' || !!query._cb);
     if (pathname === '/api/ott/m3u') {
@@ -1854,7 +1865,7 @@ function fetchWithRedirects(targetUrl, options, maxRedirects, callback) {
         const [users, devices, playlists] = await Promise.all([
           readOverview('users', cols.users, { _id: 1, role: 1, login: 1, active: 1, expires: 1, created: 1 }),
           readOverview('devices', cols.devices, { _id: 1, userId: 1, name: 1, note: 1, paymentDueDate: 1, platform: 1, playlists: 1, lastSeen: 1 }),
-          readOverview('playlists', cols.playlists, { _id: 1, name: 1, url: 1, epgUrl: 1, color: 1, badge: 1, expiresAt: 1 }),
+          readOverview('playlists', cols.playlists, { _id: 1, name: 1, url: 1, epgUrl: 1, color: 1, badge: 1, expiresAt: 1, allPlans: 1 }),
         ]);
         const userList = Array.isArray(users) ? users : [];
         const deviceList = Array.isArray(devices) ? devices : [];
@@ -1866,6 +1877,7 @@ function fetchWithRedirects(targetUrl, options, maxRedirects, callback) {
           devices: deviceList.filter(Boolean).map((d) => ({ id: d._id, userId: d.userId, name: d.name, note: d.note || '', paymentDueDate: d.paymentDueDate || '', platform: d.platform, playlists: d.playlists || [], lastSeen: d.lastSeen })),
           playlists: playlistList.filter(Boolean).map((p) => {
             const isHw = isHalloween(p);
+            const isNav = isNavidad(p);
             let color = normalizeColor(p && p.color);
             let badge = normalizeBadge(p && p.badge);
             if (!isHw) {
@@ -1875,7 +1887,18 @@ function fetchWithRedirects(targetUrl, options, maxRedirects, callback) {
               color = color || HALLOWEEN_ORANGE;
               badge = badge || 'HALLOWEEN';
             }
-            return { id: p._id, name: p.name, url: p.url, epgUrl: p.epgUrl || '', color, badge, expiresAt: normalizeExpires(p.expiresAt), expired: playlistExpired(p) };
+            if (!isNav) {
+              if (color === NAVIDAD_RED || color === '#e11d48') color = '';
+              if (/navidad/i.test(badge)) badge = '';
+            } else if (!isHw) {
+              color = color || NAVIDAD_RED;
+              badge = badge || 'NAVIDAD';
+            }
+            return { id: p._id, name: p.name, url: p.url, epgUrl: p.epgUrl || '', color, badge, allPlans: Boolean(p.allPlans || isNav), expiresAt: normalizeExpires(p.expiresAt), expired: playlistExpired(p) };
+          }).sort((aPl, bPl) => {
+            const aSp = (!aPl.expired && (aPl.badge === 'NAVIDAD' || aPl.badge === 'HALLOWEEN')) ? 1 : 0;
+            const bSp = (!bPl.expired && (bPl.badge === 'NAVIDAD' || bPl.badge === 'HALLOWEEN')) ? 1 : 0;
+            return bSp - aSp;
           }),
         });
       } catch (errOverview) {
@@ -1912,8 +1935,10 @@ function fetchWithRedirects(targetUrl, options, maxRedirects, callback) {
       return json(res, 200, { ok: true });
     }
     if (sub === 'playlist' && req.method === 'POST') {
-      // crear (sin id) o actualizar (con id): nombre + color/badge/expires para especiales como Halloween
+      // crear (sin id) o actualizar (con id): nombre + color/badge/expires para especiales como Halloween / Navidad
       const isHw = /halloween/i.test(body.name || '') || /halloween/i.test(body.badge || '');
+      const isNav = /navidad/i.test(body.name || '') || /navidad/i.test(body.badge || '');
+      const navRed = '#e11d48';
       let color = normalizeColor(body.color);
       let badge = normalizeBadge(body.badge);
       if (!isHw) {
@@ -1922,6 +1947,13 @@ function fetchWithRedirects(targetUrl, options, maxRedirects, callback) {
       } else {
         color = color || HALLOWEEN_ORANGE;
         badge = badge || 'HALLOWEEN';
+      }
+      if (!isNav) {
+        if (color === navRed) color = '';
+        if (/navidad/i.test(badge)) badge = '';
+      } else if (!isHw) {
+        color = color || navRed;
+        badge = badge || 'NAVIDAD';
       }
       const expiresAt = normalizeExpires(body.expiresAt || body.expires);
       if (body.id) {
@@ -1934,11 +1966,12 @@ function fetchWithRedirects(targetUrl, options, maxRedirects, callback) {
         if (body.color !== undefined) upd.color = color;
         if (body.badge !== undefined) upd.badge = badge;
         if (body.expiresAt !== undefined || body.expires !== undefined) upd.expiresAt = expiresAt;
+        if (body.allPlans !== undefined) upd.allPlans = Boolean(body.allPlans);
         await cols.playlists.updateOne({ _id: prev._id }, { $set: upd });
         return json(res, 200, { ok: true, id: String(prev._id), name: upd.name || prev.name });
       }
       if (!body.name || !body.url) return json(res, 400, { ok: false, error: 'name+url' });
-      const p = { _id: store.uid(), name: String(body.name).trim().slice(0, 80), url: String(body.url), epgUrl: String(body.epgUrl || ''), color, badge, expiresAt, created: store.nowIso() };
+      const p = { _id: store.uid(), name: String(body.name).trim().slice(0, 80), url: String(body.url), epgUrl: String(body.epgUrl || ''), color, badge, expiresAt, allPlans: Boolean(body.allPlans || isNav), created: store.nowIso() };
       await cols.playlists.insertOne(p);
       return json(res, 200, { ok: true, id: p._id });
     }
@@ -1955,6 +1988,22 @@ function fetchWithRedirects(targetUrl, options, maxRedirects, callback) {
         return json(res, 200, { ok: true, id: prev._id, reused: true });
       }
       const p = { _id: store.uid(), name, url, epgUrl: String(body.epgUrl || ''), color: HALLOWEEN_ORANGE, badge: 'HALLOWEEN', expiresAt, created: store.nowIso() };
+      await cols.playlists.insertOne(p);
+      return json(res, 200, { ok: true, id: p._id });
+    }
+    if (sub === 'playlist/navidad' && req.method === 'POST') {
+      // Atajo: crea o actualiza la playlist Especial Navidad en rojo #e11d48 para todos los planes con caducidad 07-ene.
+      const now = new Date();
+      const targetYear = now.getMonth() >= 9 ? now.getFullYear() + 1 : now.getFullYear();
+      const expiresAt = normalizeExpires(body.expiresAt) || (targetYear + '-01-07');
+      const url = String(body.url || 'https://ott.teamg.store/hosted/especial-navidad.m3u8').trim();
+      const name = String(body.name || '🎄 Especial Navidad').trim().slice(0, 80) || '🎄 Especial Navidad';
+      const prev = (await cols.playlists.find({})).filter((x) => /navidad/i.test(x.name || '') || normalizeBadge(x.badge) === 'NAVIDAD')[0] || null;
+      if (prev) {
+        await cols.playlists.updateOne({ _id: prev._id }, { $set: { name, url, color: NAVIDAD_RED, badge: 'NAVIDAD', allPlans: true, expiresAt, updatedAt: store.nowIso() } });
+        return json(res, 200, { ok: true, id: prev._id, reused: true });
+      }
+      const p = { _id: store.uid(), name, url, epgUrl: String(body.epgUrl || ''), color: NAVIDAD_RED, badge: 'NAVIDAD', allPlans: true, expiresAt, created: store.nowIso() };
       await cols.playlists.insertOne(p);
       return json(res, 200, { ok: true, id: p._id });
     }
@@ -2697,4 +2746,4 @@ async function handleStreamRequest(req, res, query = {}) {
   return handleStream(req, res, enrichedQuery);
 }
 
-module.exports = { handle, handleStream, handleStreamRequest, signProxyTicket, verifyProxyTicket, authorizeMediaProxyRequest, authorizeImgProxyRequest, invalidateCatalogHostIndex, isAdminRequest, isBlockedInternalUrl, isBlockedIpAddress, unwrapNestedStreamUrl, safeDnsLookup, assertSafeRemoteUrl, normalizeColor, normalizeBadge, normalizeExpires, playlistExpired, summarizePlaylistAdditions, buildCatalogShowcase, HALLOWEEN_ORANGE };
+module.exports = { handle, handleStream, handleStreamRequest, signProxyTicket, verifyProxyTicket, authorizeMediaProxyRequest, authorizeImgProxyRequest, invalidateCatalogHostIndex, isAdminRequest, isBlockedInternalUrl, isBlockedIpAddress, unwrapNestedStreamUrl, safeDnsLookup, assertSafeRemoteUrl, normalizeColor, normalizeBadge, normalizeExpires, playlistExpired, summarizePlaylistAdditions, buildCatalogShowcase, buildAssignedPlaylists, isHalloween, isNavidad, isAutoAllPlansPlaylist, HALLOWEEN_ORANGE, NAVIDAD_RED };

@@ -6192,6 +6192,7 @@ function getPlAdditionsBadge(pl) {
   if (!pl || !pl.id || pl.isMusic || !pl.recentAdditions || !pl.recentAdditions.length) return '';
   if (typeof isHalloweenPl === 'function' && isHalloweenPl(pl)) return '';
   if (typeof isNavidadPl === 'function' && isNavidadPl(pl)) return '';
+  if (typeof isNavidadPl === 'function' && isNavidadPl(pl)) return '';
   var seenMs = 0;
   try {
     if (typeof localStorage !== 'undefined' && localStorage) {
@@ -6510,13 +6511,25 @@ function isHalloweenPl(pl) {
   if (!pl) return false;
   return /halloween/i.test(pl.name || '') || /halloween/i.test(pl.badge || '');
 }
+function isNavidadPl(pl) {
+  if (!pl) return false;
+  return /navidad/i.test(pl.name || '') || /navidad/i.test(pl.badge || '');
+}
 function getPlColor(pl) {
+  if (isNavidadPl(pl)) {
+    var cn = String((pl && pl.color) || '').trim();
+    if (/^#[0-9a-fA-F]{6}$/.test(cn)) return cn.toLowerCase();
+    return '#e11d48';
+  }
   if (!isHalloweenPl(pl)) return '';
   var c = String((pl && pl.color) || '').trim();
   if (/^#[0-9a-fA-F]{6}$/.test(c)) return c.toLowerCase();
   return '#ff6a00';
 }
 function getPlBadge(pl) {
+  if (isNavidadPl(pl)) {
+    return String((pl && pl.badge) || 'NAVIDAD').trim().slice(0, 18);
+  }
   if (!isHalloweenPl(pl)) return '';
   return String((pl && pl.badge) || 'HALLOWEEN').trim().slice(0, 18);
 }
@@ -6676,7 +6689,7 @@ function renderTabs() {
         var kColor = homeTabs[k].pl ? getPlColor(homeTabs[k].pl) : '';
         if (isKAct) {
           bar.children[k].classList.add('active');
-          if (kColor) { try { bar.children[k].style.background = '#7a2b0e'; bar.children[k].style.borderRight = '4px solid ' + kColor; } catch (e) {} }
+          if (kColor) { try { bar.children[k].style.background = (kColor.toLowerCase() === '#e11d48' ? '#6b1024' : '#7a2b0e'); bar.children[k].style.borderRight = '4px solid ' + kColor; } catch (e) {} }
           else { try { bar.children[k].style.background = ''; bar.children[k].style.borderRight = ''; } catch (e) {} }
         } else {
           bar.children[k].classList.remove('active');
@@ -6696,8 +6709,9 @@ function renderTabs() {
       var hBadge = hTab.pl ? getPlBadge(hTab.pl) : '';
       var hNewBadge = (!hBadge && hTab.pl && typeof getPlAdditionsBadge === 'function') ? getPlAdditionsBadge(hTab.pl) : '';
       hBtn.className = 'tab-skew' + (isAct ? ' active' : '') + (hColor ? ' is-special' : '');
+      var hBadgeFg = (hColor && hColor.toLowerCase() === '#e11d48') ? ';color:#ffffff' : '';
       var hLabel = '<span>' + escapeHtml(hTab.name);
-      if (hBadge) hLabel += '<span class="tab-badge" style="background:' + escapeHtml(hColor || '#ff6a00') + ';">' + escapeHtml(hBadge) + '</span>';
+      if (hBadge) hLabel += '<span class="tab-badge" style="background:' + escapeHtml(hColor || '#ff6a00') + hBadgeFg + ';">' + escapeHtml(hBadge) + '</span>';
       else if (hNewBadge) hLabel += '<span class="tab-new-badge">' + escapeHtml(hNewBadge) + '</span>';
       hLabel += '</span>';
       hBtn.innerHTML = hLabel;
@@ -6705,7 +6719,7 @@ function renderTabs() {
         try { hBtn.style.borderRight = '4px solid ' + hColor; } catch (e) {}
       }
       if (hColor && isAct) {
-        try { hBtn.style.background = '#7a2b0e'; hBtn.style.borderRight = '4px solid ' + hColor; } catch (e2) {}
+        try { hBtn.style.background = (hColor.toLowerCase() === '#e11d48' ? '#6b1024' : '#7a2b0e'); hBtn.style.borderRight = '4px solid ' + hColor; } catch (e2) {}
       }
       hBtn.onclick = (function(tabObj, idx) {
         return function() {
@@ -6893,7 +6907,8 @@ function renderChannels() {
     var pColor = state.currentPlaylist ? getPlColor(state.currentPlaylist) : '';
     var pBadge = state.currentPlaylist ? getPlBadge(state.currentPlaylist) : '';
     if ((pColor || pBadge) && (!state.currentGroup || state.currentGroup === '__all' || state.currentGroup === '__fav')) {
-      tEl.innerHTML = (pColor ? '<span class="pl-special-dot" style="background:' + escapeHtml(pColor) + ';"></span>' : '') + escapeHtml(title) + (pBadge ? ' <span class="tab-badge" style="background:' + escapeHtml(pColor || '#ff6a00') + ';font-size:13px;">' + escapeHtml(pBadge) + '</span>' : '');
+      var pBadgeFg = (pColor && pColor.toLowerCase() === '#e11d48') ? ';color:#ffffff' : '';
+      tEl.innerHTML = (pColor ? '<span class="pl-special-dot" style="background:' + escapeHtml(pColor) + ';"></span>' : '') + escapeHtml(title) + (pBadge ? ' <span class="tab-badge" style="background:' + escapeHtml(pColor || '#ff6a00') + pBadgeFg + ';font-size:13px;">' + escapeHtml(pBadge) + '</span>' : '');
     } else {
       tEl.textContent = title;
     }
