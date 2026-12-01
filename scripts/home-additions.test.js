@@ -101,8 +101,25 @@ dom['content-area'] = { innerHTML: '', style: {} };
 vm.createContext(ctx);
 vm.runInContext(homeSlice, ctx);
 
-assert.ok(html.includes('.home-preview-card { height: 37.5vh; }'), 'Home preview cards must use taller 37.5vh proportion');
-assert.ok(html.includes('.home-preview-card .tile-thumb { height: 28vh; }'), 'Home preview thumbs must use taller 28vh proportion');
+assert.ok(html.includes('.home-overview .home-preview-card { width: 24.4%; margin: 0 0.3%; height: 33.2vh; }'), 'Home preview cards must use 24.4% width (4-up widescreen)');
+assert.ok(html.includes('.home-overview .home-preview-card .tile-thumb { height: 24.1vh; }'), 'Home preview thumbs must use exact 16:9 24.1vh height matching 24.4% width');
+
+// Verify fitChannelImage NEVER stretches a 16:9 horizontal image inside a non-16:9 squareish box
+const fitCtx = { window: {} };
+vm.createContext(fitCtx);
+vm.runInContext(html.slice(html.indexOf('function fitTvImage('), html.indexOf('function escapeHtml')), fitCtx);
+const sqThumb = { className: 'tile-thumb', clientWidth: 312, clientHeight: 300, parentNode: { className: 'tile-item home-preview-card' } };
+const img169InSquare = { parentNode: sqThumb, naturalWidth: 1280, naturalHeight: 720, style: {} };
+fitCtx.fitChannelImage(img169InSquare);
+assert.notEqual(img169InSquare.style.height, '100%', '16:9 horizontal image must NEVER vertically stretch inside a 312x300 box');
+assert.equal(img169InSquare.style.width, '312px');
+assert.equal(img169InSquare.style.height, '176px');
+
+const wideThumb = { className: 'tile-thumb', clientWidth: 464, clientHeight: 261, parentNode: { className: 'tile-item home-preview-card' } };
+const img169InWide = { parentNode: wideThumb, naturalWidth: 1280, naturalHeight: 720, style: {} };
+fitCtx.fitChannelImage(img169InWide);
+assert.equal(img169InWide.style.width, '100%', '16:9 horizontal image inside exact 16:9 464x261 box fills 100% cleanly');
+assert.equal(img169InWide.style.height, '100%');
 
 // Duplicate HD + 4K editions across different playlists collapse into 1 single card (preferring 4K)
 playlists.push({

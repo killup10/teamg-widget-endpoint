@@ -1898,9 +1898,11 @@ body.theme-wine #topbar { background: #1c0b0b; }
 .home-switch-btn.focused { color: #ffffff !important; background: #8a2542 !important; border-color: #ffcc00 !important; outline: 2px solid #ffffff !important; outline-offset: -2px; }
 .home-switch-count { display: inline-block; vertical-align: middle; margin-left: 8px; padding: 1px 7px; font-size: 13px; line-height: 17px; font-weight: bold; color: #10151b; background: #ffcc00; border-radius: 10px; }
 .home-welcome { margin-top: 50px; padding: 30px 24px; font-size: 30px; }
-.home-preview-card { height: 260px; }
-.home-preview-card .tile-thumb { height: 200px; }
-.home-preview-card .tile-title { height: 58px; line-height: 58px; }
+.home-row-arrows { float: right; white-space: nowrap; }
+.home-arrow-btn { display: inline-block; vertical-align: middle; margin-left: 6px; padding: 4px 12px; font-size: 18px; font-weight: bold; color: #dccbd0; background: #210b15; border: 1px solid #4b1d31; border-radius: 4px; cursor: pointer; }
+.home-overview .home-preview-card { width: 24.4%; margin: 0 0.3%; height: 228px; }
+.home-overview .home-preview-card .tile-thumb { height: 174px; }
+.home-overview .home-preview-card .tile-title { height: 52px; line-height: 52px; }
 /* Home ligero: sin vídeos, animaciones ni solicitudes de listas adicionales. */
 .home-overview { padding: 2.2vh 1vw 1vh; font-size: 2.4vh; box-sizing: border-box; -webkit-box-sizing: border-box; }
 .home-eyebrow { color: #d989a3; font-size: 2.2vh; letter-spacing: 0.25vw; }
@@ -1910,12 +1912,14 @@ body.theme-wine #topbar { background: #1c0b0b; }
 .home-row-switch { margin: 2.2vh 0 1.6vh; }
 .home-switch-btn { padding: 0.65vh 1.25vw; font-size: 2.3vh; margin-right: 0.8vw; }
 .home-switch-count { font-size: 1.75vh; line-height: 2.2vh; padding: 0.1vh 0.5vw; margin-left: 0.5vw; }
+.home-arrow-btn { padding: 0.45vh 0.9vw; font-size: 2.2vh; margin-left: 0.4vw; }
 .home-welcome { margin-top: 5vh; padding: 3vh 2vw; border-left: 4px solid #9c284e; background: #241116; font-size: 3.5vh; }
 .home-preview-row { width: 100%; white-space: nowrap; font-size: 0; }
-.home-preview-placeholder { display: block; width: 100%; height: 28vh; line-height: 28vh; text-align: center; color: #d989a3; background: #000000; font-size: 2.5vh; }
-.home-preview-card { height: 37.5vh; }
-.home-preview-card .tile-thumb { height: 28vh; }
-.home-preview-card .tile-title { height: 9vh; line-height: 9vh; font-size: 2.65vh; }
+.home-overview .home-preview-row { overflow: hidden; padding: 3px 0; }
+.home-preview-placeholder { display: block; width: 100%; height: 24.1vh; line-height: 24.1vh; text-align: center; color: #d989a3; background: #000000; font-size: 2.5vh; }
+.home-overview .home-preview-card { width: 24.4%; margin: 0 0.3%; height: 33.2vh; }
+.home-overview .home-preview-card .tile-thumb { height: 24.1vh; }
+.home-overview .home-preview-card .tile-title { height: 8.6vh; line-height: 8.6vh; font-size: 2.55vh; }
 /* NetCast: reservar ancho y evitar que WebKit divida los controles en filas. */
 .topbar-right { width: 46%; white-space: nowrap; }
 .top-icons-row { width: 100%; white-space: nowrap; text-align: right; }
@@ -1934,7 +1938,7 @@ body.theme-wine #topbar { background: #1c0b0b; }
 .player-tab-drawer-btn, .player-tab-drawer-btn.focused,
 .player-progress-thumb, .player-control-btn { transition: none !important; -webkit-transition: none !important; box-shadow: none !important; -webkit-box-shadow: none !important; transform: none !important; -webkit-transform: none !important; }
 .tile-item { width: 16.2%; }
-.home-preview-card { position: relative; }
+.home-overview .home-preview-card { position: relative; width: 24.4%; margin: 0 0.3%; }
 .home-preview-card img { object-fit: contain; }
 /* Ajustes y teclado: dimensiones calculadas también para WebKit sin vh. */
 #view-options { box-sizing: border-box; }
@@ -2412,10 +2416,10 @@ function fitTvImage(img) {
   var iw = img.naturalWidth || img.width, ih = img.naturalHeight || img.height;
   if (!w || !h || !iw || !ih) return;
 
-  // Solo llenar al 100% si la caja es horizontal Y la imagen es 16:9,
+  // Solo llenar al 100% si la caja es panorámica (~16:9, w/h >= 1.45) Y la imagen es 16:9,
   // O si la proporción de la imagen coincide con la de la caja (ej. póster 2:3 en caja 2:3).
-  // Jamás estirar una imagen horizontal (16:9) al 100% de una caja vertical (w < h, ej. póster de serie).
-  var isBoxHorizontal = w >= h;
+  // Jamás estirar una imagen horizontal (16:9) dentro de una caja cuadrada o vertical.
+  var isBoxHorizontal = (w / h) >= 1.45;
   var isImg169 = Math.abs((iw / ih) - (16 / 9)) < 0.08;
   var matchesBoxRatio = Math.abs((iw / ih) - (w / h)) < 0.08;
 
@@ -2447,7 +2451,9 @@ function fitChannelImage(img) {
     img.removeAttribute('data-music-src');
   }
   var box = img.parentNode;
-  var isTileThumb = box.className === 'tile-thumb' && (!box.parentNode || !box.parentNode.className || box.parentNode.className === 'tile-item');
+  var parentCls = (box.parentNode && box.parentNode.className) ? String(box.parentNode.className) : '';
+  var isHomePreview = parentCls.indexOf('home-preview-card') !== -1;
+  var isTileThumb = box.className === 'tile-thumb' && !isHomePreview && (!parentCls || parentCls === 'tile-item' || parentCls === 'tile-item focused');
   var winW = (typeof window !== 'undefined' && window.innerWidth) || 0;
   var winH = (typeof window !== 'undefined' && window.innerHeight) || 0;
   if (winW !== _lastTileWinW || winH !== _lastTileWinH) {
@@ -2462,9 +2468,9 @@ function fitChannelImage(img) {
     h = _lastTileThumbH;
   } else {
     var cw = box.clientWidth, ch = box.clientHeight;
-    w = cw || _lastTileThumbW;
-    h = ch || _lastTileThumbH;
-    if (cw && ch && (isTileThumb || !_lastTileThumbW)) {
+    w = cw || (!isHomePreview ? _lastTileThumbW : 0);
+    h = ch || (!isHomePreview ? _lastTileThumbH : 0);
+    if (cw && ch && isTileThumb) {
       _lastTileThumbW = cw;
       _lastTileThumbH = ch;
     }
@@ -2475,7 +2481,7 @@ function fitChannelImage(img) {
     img.onload = null;
     if (img.removeAttribute) img.removeAttribute('onload');
   } catch (eOnload) {}
-  var isBoxHorizontal = w >= h;
+  var isBoxHorizontal = (w / h) >= 1.45;
   var isImg169 = Math.abs((iw / ih) - (16 / 9)) < 0.08;
   var matchesBoxRatio = Math.abs((iw / ih) - (w / h)) < 0.08;
   if ((isBoxHorizontal && isImg169) || matchesBoxRatio) {
@@ -5657,7 +5663,7 @@ function rememberRecentContent(c) {
   var entryTitleKey = (typeof normalizeHomeDedupTitle === 'function') ? normalizeHomeDedupTitle(entry.title || entry.name || '') : '';
   var entryIsVod = !!(entry.seriesId || /\.(mp4|m4v|mkv|avi|mov|webm)(?:[?#]|$)/i.test(entry.url || ''));
   var next = [entry];
-  for (var i = 0; i < recent.length && next.length < 6; i++) {
+  for (var i = 0; i < recent.length && next.length < 8; i++) {
     var old = recent[i];
     if (!old || old.playlistId === '__music' || (old.url && old.url.indexOf('/api/ott/music/') !== -1)) continue;
     if (old.playlistId === entry.playlistId &&
@@ -5820,7 +5826,7 @@ function renderHomeOverview(area) {
   var rowInfo = getHomeRowState();
   var items = rowInfo.activeItems;
   var cards = '';
-  for (var i = 0; i < items.length && i < 6; i++) {
+  for (var i = 0; i < items.length && i < 8; i++) {
     var it = items[i];
     var src = resolveIconUrl(it.logo);
     var label = rowInfo.mode === 'new'
@@ -5879,6 +5885,9 @@ function renderHomeOverview(area) {
       }
     }
   } catch (eSp) {}
+  var arrowsHtml = items.length > 4
+    ? '<span class="home-row-arrows"><span class="home-arrow-btn" id="homeRowPrev">&#8249;</span><span class="home-arrow-btn" id="homeRowNext">&#8250;</span></span>'
+    : '';
   var headingHtml = '';
   if (rowInfo.hasSwitch) {
     var unreadCnt = getHomeUnreadAdditionsCount(rowInfo.allAdditions);
@@ -5886,23 +5895,41 @@ function renderHomeOverview(area) {
     headingHtml = '<div class="home-row-switch">' +
       '<div class="home-switch-btn' + (rowInfo.mode === 'recent' ? ' active' : '') + '" id="homeSwitchRecent">Último contenido abierto</div>' +
       '<div class="home-switch-btn' + (rowInfo.mode === 'new' ? ' active' : '') + '" id="homeSwitchNew">Recién agregado' + countPill + '</div>' +
+      arrowsHtml +
       '</div>';
   } else if (rowInfo.mode === 'new') {
-    headingHtml = '<h2>Recién agregado</h2>';
+    headingHtml = arrowsHtml ? ('<div class="home-row-switch"><h2 style="display:inline-block;margin:0;vertical-align:middle;">Recién agregado</h2>' + arrowsHtml + '</div>') : '<h2>Recién agregado</h2>';
   } else {
-    headingHtml = '<h2>Último contenido abierto</h2>';
+    headingHtml = arrowsHtml ? ('<div class="home-row-switch"><h2 style="display:inline-block;margin:0;vertical-align:middle;">Último contenido abierto</h2>' + arrowsHtml + '</div>') : '<h2>Último contenido abierto</h2>';
   }
   area.innerHTML = '<div class="home-overview"><div class="home-eyebrow">TEAMG PLAY</div>' +
     '<h1>Tu próximo contenido empieza aquí</h1><p>Elige una categoría abajo o vuelve a tu último contenido.</p>' + homeRenewalNotice() + specialHtml +
-    (cards ? headingHtml + '<div class="home-preview-row">' + cards + '</div>' :
+    (cards ? headingHtml + '<div class="home-preview-row" id="homePreviewRow">' + cards + '</div>' :
     '<div class="home-welcome">Cine · Series · TV en vivo</div>') + '</div>';
   if (specialPl) {
     var spBannerEl = $('homeSpecialBanner');
     if (spBannerEl) spBannerEl.onclick = function() { if (typeof loadPlaylistContent === 'function') loadPlaylistContent(specialPl); };
   }
-  for (var j = 0; j < items.length && j < 6; j++) {
+  for (var j = 0; j < items.length && j < 8; j++) {
     var cEl = $('recentContent' + j);
     if (cEl) cEl.onclick = (function(idx) { return function() { openHomeCard(idx); }; })(j);
+  }
+  var btnPrev = $('homeRowPrev');
+  var btnNext = $('homeRowNext');
+  if (btnPrev) {
+    btnPrev.onclick = function() {
+      state.currentFocusArea = 'recent';
+      state.recentIdx = Math.max(0, (state.recentIdx || 0) - 4);
+      if (typeof updateMainFocus === 'function') updateMainFocus(false);
+    };
+  }
+  if (btnNext) {
+    btnNext.onclick = function() {
+      var maxI = Math.min(8, items.length) - 1;
+      state.currentFocusArea = 'recent';
+      state.recentIdx = Math.min(maxI, Math.max(4, (state.recentIdx || 0) + 4));
+      if (typeof updateMainFocus === 'function') updateMainFocus(false);
+    };
   }
   if (rowInfo.hasSwitch) {
     var btnSwRecent = $('homeSwitchRecent');
@@ -6089,13 +6116,13 @@ function collectHomeAdditions() {
   perPlaylist.sort(function(a, b) { return b.topMs - a.topMs; });
 
   var picked = {};
-  for (var b = 0; b < perPlaylist.length && display.length < 6; b++) {
+  for (var b = 0; b < perPlaylist.length && display.length < 8; b++) {
     var first = perPlaylist[b].items[0];
     var fKey = first.playlistId + ':' + (first.seriesId || first.url || first.name);
     picked[fKey] = true;
     display.push(first);
   }
-  for (var m = 0; m < all.length && display.length < 6; m++) {
+  for (var m = 0; m < all.length && display.length < 8; m++) {
     var cand = all[m];
     var cKey = cand.playlistId + ':' + (cand.seriesId || cand.url || cand.name);
     if (picked[cKey]) continue;
@@ -6134,7 +6161,7 @@ function hasHomeSwitchVisible() {
 
 function getHomeActiveCardsCount() {
   var items = getHomeRowState().activeItems || [];
-  return Math.min(6, items.length);
+  return Math.min(8, items.length);
 }
 
 function getHomeUnreadAdditionsCount(allAdditions) {
@@ -7155,6 +7182,20 @@ function updateMainFocus(shouldScroll) {
   if (targetEl) {
     targetEl.classList.add('focused');
     state.currentFocusedEl = targetEl;
+    if (state.currentFocusArea === 'recent' && targetEl.parentNode && targetEl.parentNode.id === 'homePreviewRow') {
+      var pRow = targetEl.parentNode;
+      if (pRow.clientWidth > 0) {
+        var cLeft = targetEl.offsetLeft || 0;
+        var cRight = cLeft + (targetEl.offsetWidth || 0);
+        if ((state.recentIdx || 0) === 0) {
+          pRow.scrollLeft = 0;
+        } else if (cLeft < pRow.scrollLeft) {
+          pRow.scrollLeft = Math.max(0, cLeft - 8);
+        } else if (cRight > pRow.scrollLeft + pRow.clientWidth) {
+          pRow.scrollLeft = cRight - pRow.clientWidth + 8;
+        }
+      }
+    }
     if ((state.currentFocusArea === 'content' || state.currentFocusArea === 'recent') && typeof startMarquee === 'function') {
       startMarquee(targetEl);
     }
