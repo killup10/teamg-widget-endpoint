@@ -101,33 +101,40 @@ dom['content-area'] = { innerHTML: '', style: {} };
 vm.createContext(ctx);
 vm.runInContext(homeSlice, ctx);
 
-// Both rows render simultaneously on Home (Último contenido abierto + Recién agregado + quick filters Todo/Películas/Series/Anime)
+assert.ok(html.includes('.home-preview-card { height: 37.5vh; }'), 'Home preview cards must use taller 37.5vh proportion');
+assert.ok(html.includes('.home-preview-card .tile-thumb { height: 28vh; }'), 'Home preview thumbs must use taller 28vh proportion');
+
+// Duplicate HD + 4K editions across different playlists collapse into 1 single card (preferring 4K)
+playlists.push({
+  id: 'pl_cine2026',
+  name: 'Cine 2026',
+  recentAdditions: [
+    { id: 'dup_hd', name: 'Gladiador II (2024)', title: 'Gladiador II (2024)', url: 'https://cdn/gladiador2_hd.mp4', badge: 'NUEVO', addedAt: nowIso }
+  ]
+});
+mockState.recentContent.push(
+  { playlistId: 'pl_premium', id: 'b4k', name: 'La caída de la ballena 4K', title: 'La caída de la ballena 4K', url: 'https://cdn/ballena4k.mkv', logo: 'https://img/b.jpg' },
+  { playlistId: 'pl_cine2026', id: 'bhd', name: 'La caída de la ballena (2026)', title: 'La caída de la ballena (2026)', url: 'https://cdn/ballenahd.mp4', logo: 'https://img/b.jpg' }
+);
+
+// Default mode shows watched items (deduplicated) + clean switch + NUEVO E6 smart badge + unread count (3 unique)
 ctx.renderHomeOverview(dom['content-area']);
 let out = dom['content-area'].innerHTML;
 assert.ok(!out.includes('✨'), 'Rendered HTML must never include sparkle emojis');
-assert.ok(out.includes('home-overview dual-rows'), 'Dual-row layout class must activate when both recent and newly added exist');
-assert.ok(out.includes('Último contenido abierto') && out.includes('Recién agregado'), 'Both rows must be visible simultaneously');
-assert.ok(out.includes('<span class="home-switch-count">3</span>'), 'Must show unread count of 3');
+assert.equal(mockState.recentContent.filter(x => /ballena/i.test(x.title)).length, 1, 'Duplicate HD/4K movie in recentContent must collapse to 1 entry');
+assert.ok(out.includes('id="homeSwitchRecent"'), 'Must render Recent switch button');
+assert.ok(out.includes('id="homeSwitchNew"'), 'Must render Recién agregado switch button');
+assert.ok(out.includes('<span class="home-switch-count">3</span>'), 'Must show unread count of 3 unique titles');
 assert.ok(out.includes('<div class="tile-new-ep-badge">NUEVO E6</div>'), 'Watched series behind latest episode must display NUEVO E6 badge');
-assert.ok(out.includes('id="homeFilter0"') && out.includes('Todo'), 'Must render Todo filter pill');
-assert.ok(out.includes('Películas') && out.includes('Series') && out.includes('Anime'), 'Must render Películas, Series and Anime quick filter pills');
-assert.ok(out.includes('Solo Leveling · 2×6'), 'Must display grouped anime episode in Recién agregado row');
-assert.ok(out.includes('The Bear · T3 (+3 eps)'), 'Must display grouped series season batch in Recién agregado row');
-assert.ok(out.includes('Gladiador II 4K'), 'Must display newly added movie in Recién agregado row');
 
-// Filtering by Películas keeps only movies in Recién agregado and clears unread count
-ctx.setHomeNewFilter('movies', true);
+// Switching to Recién agregado swaps to clean 6-card row, prefers 4K edition without duplicating HD, and clears unread count
+ctx.setHomeRowMode('new', true);
 out = dom['content-area'].innerHTML;
-assert.ok(!out.includes('home-switch-count'), 'Unread count must clear after interacting with Recién agregado');
-assert.ok(out.includes('Gladiador II 4K'), 'Movies filter must show newly added movie');
-assert.ok(!out.includes('The Bear · T3 (+3 eps)'), 'Movies filter must hide series');
-
-// Filtering by Anime keeps only anime in Recién agregado
-ctx.setHomeNewFilter('anime', true);
-out = dom['content-area'].innerHTML;
-assert.ok(out.includes('Solo Leveling · 2×6'), 'Anime filter must show newly added anime');
-assert.ok(!out.includes('Gladiador II 4K'), 'Anime filter must hide movies');
-ctx.setHomeNewFilter('all', false);
+assert.ok(!out.includes('home-switch-count'), 'Unread count must clear after opening Recién agregado');
+assert.ok(out.includes('Solo Leveling · 2×6'), 'Must display grouped anime episode');
+assert.ok(out.includes('The Bear · T3 (+3 eps)'), 'Must display grouped series season batch');
+assert.ok(out.includes('Gladiador II 4K'), 'Must display 4K edition of newly added movie');
+assert.ok(!out.includes('Gladiador II (2024)'), 'Must NOT duplicate HD edition when 4K edition is already shown');
 
 // Bottom tab badges (+1, +2) clear per folder when entering that playlist
 assert.equal(ctx.getPlAdditionsBadge(playlists[0]), '+1');
@@ -136,11 +143,12 @@ ctx.markPlaylistAdditionsSeen(playlists[0]);
 assert.equal(ctx.getPlAdditionsBadge(playlists[0]), '', 'Entering Anime playlist clears its +1 badge');
 assert.equal(ctx.getPlAdditionsBadge(playlists[1]), '+2', 'Unvisited playlist keeps its +2 badge');
 
-// New client with empty watch history sees Recién agregado directly with quick filters instead of empty placeholder
+// New client with empty watch history sees Recién agregado directly instead of empty placeholder
 mockState.recentContent = [];
+mockState.homeRowMode = 'recent';
 ctx.renderHomeOverview(dom['content-area']);
 out = dom['content-area'].innerHTML;
-assert.ok(out.includes('Recién agregado'), 'New client without history sees Recién agregado directly');
+assert.ok(out.includes('<h2>Recién agregado</h2>'), 'New client without history sees Recién agregado directly');
 assert.ok(out.includes('Gladiador II 4K'));
 
 console.log('Home additions grouping, smart episode badges, folder badges and no-emoji rules verified.');

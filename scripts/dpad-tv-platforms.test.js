@@ -228,19 +228,15 @@ const origRenderHome = ctx.renderHomeOverview;
 ctx.renderHomeOverview = function(area) {
   origRenderHome(area);
   const out = area.innerHTML;
-  // Verify filter pills use <div> (never <button>) to prevent Android TV WebView spatial focus issues
-  assert.ok(!/<button[^>]*home-filter-pill/i.test(out), 'Filter controls must use <div> instead of <button>');
-  for (let i = 0; i < 6; i++) {
-    delete dom['recentContent' + i];
-    delete dom['homeFilter' + i];
-  }
-  for (let i = 0; i < 12; i++) delete dom['homeAdded' + i];
+  // Verify switch buttons are <div> (never <button>) to prevent Android TV WebView spatial focus issues
+  assert.ok(!/<button[^>]*home-switch-btn/i.test(out), 'Switch controls must use <div> instead of <button>');
+  delete dom['homeSwitchRecent'];
+  delete dom['homeSwitchNew'];
+  for (let i = 0; i < 6; i++) delete dom['recentContent' + i];
+  if (out.includes('id="homeSwitchRecent"')) dom['homeSwitchRecent'] = makeEl('homeSwitchRecent');
+  if (out.includes('id="homeSwitchNew"')) dom['homeSwitchNew'] = makeEl('homeSwitchNew');
   for (let i = 0; i < 6; i++) {
     if (out.includes('id="recentContent' + i + '"')) dom['recentContent' + i] = makeEl('recentContent' + i);
-    if (out.includes('id="homeFilter' + i + '"')) dom['homeFilter' + i] = makeEl('homeFilter' + i);
-  }
-  for (let i = 0; i < 12; i++) {
-    if (out.includes('id="homeAdded' + i + '"')) dom['homeAdded' + i] = makeEl('homeAdded' + i);
   }
 };
 
@@ -265,33 +261,27 @@ assert.equal(ctx.state.currentFocusArea, 'tabs');
 // ============================================================================
 // 1. LG NetCast / webOS Remote (Arrows 37-40, OK 13, Back 461, Green 404)
 // ============================================================================
-pressKey(38); // UP from tabs -> bottom Home row (Recién agregado, homeAdded0)
-assert.equal(ctx.state.currentFocusArea, 'homeNew');
-assert.equal(ctx.state.currentFocusedEl.id, 'homeAdded0');
-
-pressKey(39); // RIGHT -> homeAdded1
-assert.equal(ctx.state.homeNewIdx, 1);
-assert.equal(ctx.state.currentFocusedEl.id, 'homeAdded1');
-
-pressKey(38); // UP from homeNew -> Quick Filter pills (homeFilter0 = Todo)
-assert.equal(ctx.state.currentFocusArea, 'homeFilters');
-assert.equal(ctx.state.currentFocusedEl.id, 'homeFilter0');
-
-pressKey(39); // RIGHT on filter bar -> filters live to Películas (homeFilter1)
-assert.equal(ctx.state.homeNewFilter, 'movies');
-assert.equal(ctx.state.currentFocusArea, 'homeFilters');
-assert.equal(ctx.state.currentFocusedEl.id, 'homeFilter1');
-
-pressKey(37); // LEFT on filter bar -> restores Todo (homeFilter0)
-assert.equal(ctx.state.homeNewFilter, 'all');
-
-pressKey(38); // UP from filters -> top Home row (Último contenido abierto, recentContent0)
+pressKey(38); // UP from tabs -> recent card 0
 assert.equal(ctx.state.currentFocusArea, 'recent');
 assert.equal(ctx.state.currentFocusedEl.id, 'recentContent0');
 
-pressKey(39); // RIGHT -> recentContent1
+pressKey(39); // RIGHT -> recent card 1
 assert.equal(ctx.state.recentIdx, 1);
 assert.equal(ctx.state.currentFocusedEl.id, 'recentContent1');
+
+pressKey(38); // UP from recent -> homeSwitchRecent
+assert.equal(ctx.state.currentFocusArea, 'homeSwitch');
+assert.equal(ctx.state.currentFocusedEl.id, 'homeSwitchRecent');
+
+pressKey(40); // DOWN without changing tab keeps recentIdx = 1!
+assert.equal(ctx.state.currentFocusArea, 'recent');
+assert.equal(ctx.state.recentIdx, 1, 'Moving UP to switch and back DOWN must keep selected card index');
+
+pressKey(38); // UP -> homeSwitchRecent
+pressKey(39); // RIGHT -> switches live to Recién agregado and focuses homeSwitchNew
+assert.equal(ctx.state.homeRowMode, 'new');
+assert.equal(ctx.state.currentFocusArea, 'homeSwitch');
+assert.equal(ctx.state.currentFocusedEl.id, 'homeSwitchNew');
 
 pressKey(461); // LG NetCast/webOS BACK returns cleanly to bottom tabs
 assert.equal(ctx.state.currentFocusArea, 'tabs');
@@ -299,17 +289,15 @@ assert.equal(ctx.state.currentFocusArea, 'tabs');
 // ============================================================================
 // 2. Samsung Tizen / Orsay Remote (Orsay Up 29460, Down 29461, Enter 29443, Tizen Back 10009, Green 20)
 // ============================================================================
-pressKey(20); // Samsung Green key jumps straight to Último contenido abierto (recent)
+pressKey(29460); // Orsay UP -> recent cards
 assert.equal(ctx.state.currentFocusArea, 'recent');
 
-pressKey(404); // Pressing Green key again jumps down to Recién agregado (homeNew)
-assert.equal(ctx.state.currentFocusArea, 'homeNew');
+pressKey(20); // Samsung Green key toggles Recién agregado -> Último contenido abierto while in recent
+assert.equal(ctx.state.homeRowMode, 'recent');
+assert.equal(ctx.state.currentFocusArea, 'recent');
 
-pressKey(29460); // Orsay UP -> homeFilters
-assert.equal(ctx.state.currentFocusArea, 'homeFilters');
-
-pressKey(29461); // Orsay DOWN -> back to homeNew
-assert.equal(ctx.state.currentFocusArea, 'homeNew');
+pressKey(404); // Standard Green key toggles back to Recién agregado
+assert.equal(ctx.state.homeRowMode, 'new');
 
 pressKey(10009); // Samsung Tizen BACK -> returns to tabs
 assert.equal(ctx.state.currentFocusArea, 'tabs');
@@ -317,12 +305,12 @@ assert.equal(ctx.state.currentFocusArea, 'tabs');
 // ============================================================================
 // 3. Sony Bravia / Android TV Remote (DPAD_CENTER 23, BrowserBack 166, Android Back 4, key='ArrowRight')
 // ============================================================================
-pressKey(0, 'ArrowUp'); // Modern key-only event (keyCode 0) -> homeNew card 0
-assert.equal(ctx.state.currentFocusArea, 'homeNew');
-assert.equal(ctx.state.homeNewIdx, 0);
+pressKey(0, 'ArrowUp'); // Modern key-only event (keyCode 0) -> recent card 0
+assert.equal(ctx.state.currentFocusArea, 'recent');
+assert.equal(ctx.state.recentIdx, 0);
 
 pressKey(0, 'ArrowRight'); // Focus card 1 ("The Bear · T3 (+3 eps)")
-assert.equal(ctx.state.homeNewIdx, 1);
+assert.equal(ctx.state.recentIdx, 1);
 
 // Press Sony/Android DPAD_CENTER (keyCode 23) to open newly added Series!
 const enterPrevented = pressKey(23, 'Enter');
@@ -348,7 +336,8 @@ assert.equal(ctx.state.categoryConfirmed, false);
 clockNow += 500;
 pressKey(4, 'GoBack');
 assert.equal(ctx.state.currentPlaylist, null, 'Must be back on Home');
-assert.equal(ctx.state.currentFocusArea, 'homeNew', 'Must restore focus to Recién agregado row');
-assert.equal(ctx.state.homeNewIdx, 1, 'Must restore focus to card #2 where user entered from');
+assert.equal(ctx.state.homeRowMode, 'new', 'Must preserve Recién agregado mode on return');
+assert.equal(ctx.state.currentFocusArea, 'recent', 'Must restore focus to Home cards');
+assert.equal(ctx.state.recentIdx, 1, 'Must restore focus to card #2 where user entered from');
 
 console.log('Cross-platform D-pad navigation verified for LG (NetCast/webOS), Samsung (Tizen/Orsay) and Sony/Android TV.');
