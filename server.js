@@ -29,9 +29,42 @@ const getProto = (req) => {
 };
 const baseOf = (req) => getProto(req) + '://' + getHost(req);
 
-// Caché en RAM de carátulas para que la TV abra carpetas a 0ms sin lag
+// Caché acotada en RAM de carátulas externas (máx 300 imágenes / 32 MB totales para proteger los 512 MB de Render)
 const ottImgCache = new Map();
-const MAX_OTT_IMG_CACHE = 1000;
+const inflightImgFetches = new Map();
+const MAX_OTT_IMG_CACHE = 300;
+const MAX_OTT_IMG_CACHE_BYTES = 32 * 1024 * 1024;
+const MAX_SINGLE_IMG_BYTES = 2 * 1024 * 1024;
+let ottImgCacheBytes = 0;
+
+function hasImageMagicBytes(buf) {
+  if (!buf || buf.length < 4) return false;
+  if (buf[0] === 0xFF && buf[1] === 0xD8 && buf[2] === 0xFF) return true; // JPEG
+  if (buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4E && buf[3] === 0x47) return true; // PNG
+  if (buf[0] === 0x47 && buf[1] === 0x49 && buf[2] === 0x46 && buf[3] === 0x38) return true; // GIF
+  if (buf.length >= 12 && buf.toString('ascii', 0, 4) === 'RIFF' && buf.toString('ascii', 8, 12) === 'WEBP') return true; // WebP
+  if (buf[0] === 0x00 && buf[1] === 0x00 && (buf[2] === 0x01 || buf[2] === 0x02) && buf[3] === 0x00) return true; // ICO
+  const headStr = buf.subarray(0, Math.min(256, buf.length)).toString('utf8').trimStart();
+  if (/^(?:<\?xml[^>]*>\s*)?<svg[\s>]/i.test(headStr)) return true; // SVG
+  return false;
+}
+
+function storeOttImgCache(key, entry) {
+  if (!entry || !entry.buffer || entry.buffer.length === 0 || entry.buffer.length > MAX_SINGLE_IMG_BYTES) return;
+  if (ottImgCache.has(key)) {
+    const prev = ottImgCache.get(key);
+    if (prev && prev.buffer) ottImgCacheBytes = Math.max(0, ottImgCacheBytes - prev.buffer.length);
+    ottImgCache.delete(key);
+  }
+  while ((ottImgCache.size >= MAX_OTT_IMG_CACHE || (ottImgCacheBytes + entry.buffer.length) > MAX_OTT_IMG_CACHE_BYTES) && ottImgCache.size > 0) {
+    const oldest = ottImgCache.keys().next().value;
+    const oldVal = ottImgCache.get(oldest);
+    if (oldVal && oldVal.buffer) ottImgCacheBytes = Math.max(0, ottImgCacheBytes - oldVal.buffer.length);
+    ottImgCache.delete(oldest);
+  }
+  ottImgCache.set(key, entry);
+  ottImgCacheBytes += entry.buffer.length;
+}
 
 // Función que crea el JSON dinámico para Media Station X
 // APP 1 (existente, no tocar IDs): TeamG Play en /
@@ -251,52 +284,169 @@ const server = http.createServer((req, res) => {
     return require('./ott-music').handleMusicStream(req, res, pathname, query);
   }
   if (pathname === '/api/ott/img') {
+    if (req.method !== 'GET' && req.method !== 'HEAD') {
+      res.writeHead(405); return res.end();
+    }
     const target = String(query.url || '').trim();
-    if (!/^https?:\/\//i.test(target) || (typeof ottApi.isBlockedInternalUrl === 'function' && ottApi.isBlockedInternalUrl(target))) {
+    if (!/^https?:\/\//i.test(target) || target.length > 2048 || (typeof ottApi.isBlockedInternalUrl === 'function' && ottApi.isBlockedInternalUrl(target))) {
       res.writeHead(400); return res.end();
     }
-    if (ottImgCache.has(target)) {
-      const hit = ottImgCache.get(target);
-      res.writeHead(200, {
-        'Content-Type': hit.contentType || 'image/jpeg',
-        'Content-Length': String(hit.buffer.length),
-        'Access-Control-Allow-Origin': '*',
-        'Cache-Control': 'public, max-age=604800, immutable'
-      });
-      return res.end(hit.buffer);
-    }
-    const client = target.startsWith('https') ? require('https') : require('http');
-    const proxyReq = client.get(target, { headers: { 'User-Agent': 'Mozilla/5.0' }, timeout: 6000 }, (imgRes) => {
-      if (imgRes.statusCode >= 300 && imgRes.statusCode < 400 && imgRes.headers.location) {
-        res.writeHead(imgRes.statusCode, { Location: imgRes.headers.location, 'Access-Control-Allow-Origin': '*' });
-        return res.end();
-      }
-      const chunks = [];
-      imgRes.on('data', c => chunks.push(c));
-      imgRes.on('end', () => {
-        const buf = Buffer.concat(chunks);
-        const cType = imgRes.headers['content-type'] || 'image/jpeg';
-        if (imgRes.statusCode === 200 && buf.length > 0) {
-          if (ottImgCache.size >= MAX_OTT_IMG_CACHE) {
-            const oldest = ottImgCache.keys().next().value;
-            ottImgCache.delete(oldest);
-          }
-          ottImgCache.set(target, { buffer: buf, contentType: cType });
+    return (async () => {
+      if (typeof ottApi.authorizeImgProxyRequest === 'function') {
+        const allowed = await ottApi.authorizeImgProxyRequest(req, query, target);
+        if (!allowed || !allowed.ok) {
+          res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' });
+          return res.end('Forbidden');
         }
-        res.writeHead(imgRes.statusCode || 200, {
-          'Content-Type': cType,
-          'Content-Length': String(buf.length),
+      }
+      const sendCachedImg = (hit) => {
+        if (res.writableEnded || res.destroyed) return;
+        const inm = req.headers && req.headers['if-none-match'];
+        if (hit.etag && inm && String(inm).indexOf(hit.etag) !== -1) {
+          res.writeHead(304, {
+            'ETag': hit.etag,
+            'Access-Control-Allow-Origin': '*',
+            'Cache-Control': 'public, max-age=604800, immutable'
+          });
+          return res.end();
+        }
+        res.writeHead(200, {
+          'Content-Type': hit.contentType || 'image/jpeg',
+          'Content-Length': String(hit.buffer.length),
+          'ETag': hit.etag || '',
           'Access-Control-Allow-Origin': '*',
           'Cache-Control': 'public, max-age=604800, immutable'
         });
-        res.end(buf);
-      });
+        if (req.method === 'HEAD') return res.end();
+        return res.end(hit.buffer);
+      };
+
+      if (ottImgCache.has(target)) {
+        return sendCachedImg(ottImgCache.get(target));
+      }
+
+      let job = inflightImgFetches.get(target);
+      if (!job) {
+        let activeUpstreamReq = null;
+        let activeUpstreamRes = null;
+        const waiters = new Set();
+        const abortUpstreamIfUnused = () => {
+          if (waiters.size > 0) return;
+          inflightImgFetches.delete(target);
+          try { if (activeUpstreamRes) activeUpstreamRes.destroy(); } catch (e) {}
+          try { if (activeUpstreamReq) activeUpstreamReq.destroy(); } catch (e) {}
+        };
+        const promise = new Promise((resolve) => {
+          const fetchHop = (currentUrl, redirectsLeft) => {
+            if (redirectsLeft < 0 || (typeof ottApi.isBlockedInternalUrl === 'function' && ottApi.isBlockedInternalUrl(currentUrl))) {
+              return resolve({ status: 400 });
+            }
+            const client = currentUrl.startsWith('https:') ? require('https') : require('http');
+            const reqOpts = {
+              headers: { 'User-Agent': 'Mozilla/5.0', 'Accept': 'image/*,*/*;q=0.8' },
+              timeout: 6000
+            };
+            if (typeof ottApi.safeDnsLookup === 'function') reqOpts.lookup = ottApi.safeDnsLookup;
+            const proxyReq = client.get(currentUrl, reqOpts, (imgRes) => {
+              activeUpstreamRes = imgRes;
+              const code = imgRes.statusCode || 502;
+              if (code >= 300 && code < 400 && imgRes.headers.location) {
+                imgRes.resume();
+                try {
+                  const nextUrl = new URL(imgRes.headers.location, currentUrl).toString();
+                  if (!/^https?:\/\//i.test(nextUrl) || (typeof ottApi.isBlockedInternalUrl === 'function' && ottApi.isBlockedInternalUrl(nextUrl))) {
+                    return resolve({ status: 400 });
+                  }
+                  return fetchHop(nextUrl, redirectsLeft - 1);
+                } catch (eUrl) {
+                  return resolve({ status: 400 });
+                }
+              }
+              if (code !== 200) {
+                imgRes.resume();
+                return resolve({ status: code === 404 ? 404 : 502 });
+              }
+              const declaredLen = parseInt(imgRes.headers['content-length'] || '0', 10);
+              if (declaredLen > MAX_SINGLE_IMG_BYTES) {
+                try { imgRes.destroy(); } catch (e) {}
+                return resolve({ status: 413 });
+              }
+              const rawType = String(imgRes.headers['content-type'] || '').split(';')[0].trim().toLowerCase();
+              const isExplicitNonImage = rawType && !rawType.startsWith('image/') && rawType !== 'application/octet-stream' && rawType !== 'binary/octet-stream';
+              if (isExplicitNonImage) {
+                try { imgRes.destroy(); } catch (e) {}
+                return resolve({ status: 415 });
+              }
+              const chunks = [];
+              let total = 0;
+              let aborted = false;
+              imgRes.on('data', (c) => {
+                if (aborted) return;
+                total += c.length;
+                if (total > MAX_SINGLE_IMG_BYTES) {
+                  aborted = true;
+                  try { imgRes.destroy(); } catch (e) {}
+                  try { proxyReq.destroy(); } catch (e) {}
+                  return resolve({ status: 413 });
+                }
+                chunks.push(c);
+              });
+              imgRes.on('error', () => {
+                if (!aborted) resolve({ status: 502 });
+              });
+              imgRes.on('end', () => {
+                if (aborted) return;
+                const buf = Buffer.concat(chunks, total);
+                const validMime = rawType.startsWith('image/') ? rawType : (hasImageMagicBytes(buf) ? 'image/jpeg' : '');
+                if (!validMime || buf.length === 0) {
+                  return resolve({ status: 415 });
+                }
+                const etag = 'W/"img-' + buf.length + '-' + (buf[0] || 0) + (buf[buf.length - 1] || 0) + '"';
+                const entry = { buffer: buf, contentType: validMime, etag };
+                storeOttImgCache(target, entry);
+                resolve({ status: 200, entry });
+              });
+            });
+            activeUpstreamReq = proxyReq;
+            proxyReq.on('timeout', () => {
+              try { proxyReq.destroy(new Error('Image timeout')); } catch (e) {}
+              resolve({ status: 504 });
+            });
+            proxyReq.on('error', () => resolve({ status: 404 }));
+          };
+          fetchHop(target, 3);
+        }).finally(() => {
+          inflightImgFetches.delete(target);
+        });
+        job = { promise, waiters, abortUpstreamIfUnused };
+        inflightImgFetches.set(target, job);
+      }
+
+      job.waiters.add(res);
+      const onClientClose = () => {
+        job.waiters.delete(res);
+        job.abortUpstreamIfUnused();
+      };
+      if (typeof res.once === 'function') res.once('close', onClientClose);
+
+      const outcome = await job.promise;
+      job.waiters.delete(res);
+      if (res.writableEnded || res.destroyed) return;
+      if (outcome && outcome.status === 200 && outcome.entry) {
+        return sendCachedImg(outcome.entry);
+      }
+      if (!res.headersSent) {
+        res.writeHead((outcome && outcome.status) || 404);
+        res.end();
+      }
+    })().catch(() => {
+      if (!res.headersSent) { res.writeHead(500); res.end(); }
     });
-    proxyReq.on('error', () => { if (!res.headersSent) { res.writeHead(404); res.end(); } });
-    return;
   }
   if (pathname.indexOf('/api/ott/stream') === 0) {
-    return ottApi.handleStream(req, res, query);
+    return typeof ottApi.handleStreamRequest === 'function'
+      ? ottApi.handleStreamRequest(req, res, query)
+      : ottApi.handleStream(req, res, query);
   }
 
   // API OTT (login, dispositivos, feed, admin). Cuerpo JSON hasta 15MB.

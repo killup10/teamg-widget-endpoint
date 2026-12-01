@@ -5,7 +5,9 @@ const store = require('./ott-store');
 const artworkFill = require('./artwork-fill');
 
 const iconBufferCache = new Map();
-const MAX_ICON_BUFFER_CACHE = 6000;
+const MAX_ICON_BUFFER_CACHE = 800;
+const MAX_ICON_BUFFER_BYTES = 40 * 1024 * 1024;
+let iconBufferTotalBytes = 0;
 
 function cacheIconRow(iconId, rawData) {
   if (!iconId || !rawData || iconBufferCache.has(iconId)) return iconBufferCache.get(iconId) || null;
@@ -13,12 +15,16 @@ function cacheIconRow(iconId, rawData) {
     const parts = String(rawData).split(',');
     const mime = (parts[0] && parts[0].match(/:(.*?);/)) ? parts[0].match(/:(.*?);/)[1] : 'image/png';
     const buf = Buffer.from(parts[1] || parts[0], 'base64');
-    if (iconBufferCache.size >= MAX_ICON_BUFFER_CACHE) {
-      const oldest = iconBufferCache.keys().next().value;
-      iconBufferCache.delete(oldest);
+    if (buf.length > 2 * 1024 * 1024) return { mime, buf };
+    while ((iconBufferCache.size >= MAX_ICON_BUFFER_CACHE || (iconBufferTotalBytes + buf.length) > MAX_ICON_BUFFER_BYTES) && iconBufferCache.size > 0) {
+      const oldestKey = iconBufferCache.keys().next().value;
+      const oldestVal = iconBufferCache.get(oldestKey);
+      if (oldestVal && oldestVal.buf) iconBufferTotalBytes = Math.max(0, iconBufferTotalBytes - oldestVal.buf.length);
+      iconBufferCache.delete(oldestKey);
     }
     const entry = { mime, buf };
     iconBufferCache.set(iconId, entry);
+    iconBufferTotalBytes += buf.length;
     return entry;
   } catch (e) {
     return null;
@@ -295,6 +301,179 @@ function verify(token) {
     if (!d.u || d.e < Date.now()) return null;
     return d.u;
   } catch (e) { return null; }
+}
+
+const BOOT_PROXY_SALT = crypto.randomBytes(16).toString('hex');
+function getProxySecretKey() {
+  const material = process.env.OTT_PROXY_SECRET || process.env.TOKEN_SECRET || process.env.ADMIN_KEY || process.env.MONGODB_URI || BOOT_PROXY_SALT;
+  return crypto.createHash('sha256').update('teamg-proxy-v1:' + material).digest();
+}
+
+function signProxyTicket(scope = 'stream', ttlSec = 43200) {
+  const cleanScope = String(scope || 'stream').replace(/[^a-z0-9_-]/gi, '').slice(0, 16) || 'stream';
+  const exp = Math.floor(Date.now() / 1000) + Math.max(60, Math.floor(Number(ttlSec) || 43200));
+  const payload = exp + '.' + cleanScope;
+  const mac = crypto.createHmac('sha256', getProxySecretKey()).update(payload).digest('hex').slice(0, 24);
+  return payload + '.' + mac;
+}
+
+function verifyProxyTicket(ticket, allowedScopes) {
+  const raw = String(ticket || '').trim();
+  if (!raw) return false;
+  const parts = raw.split('.');
+  if (parts.length !== 3) return false;
+  const exp = parseInt(parts[0], 10);
+  const scope = parts[1];
+  const sig = parts[2];
+  if (!Number.isFinite(exp) || exp < Math.floor(Date.now() / 1000)) return false;
+  if (!/^[a-f0-9]{24}$/i.test(sig)) return false;
+  if (Array.isArray(allowedScopes) && allowedScopes.length > 0 && !allowedScopes.includes(scope)) return false;
+  const expected = crypto.createHmac('sha256', getProxySecretKey()).update(parts[0] + '.' + scope).digest('hex').slice(0, 24);
+  return safeEqualStrings(sig.toLowerCase(), expected.toLowerCase());
+}
+
+const proxyAuthCache = new Map();
+const PROXY_AUTH_TTL_MS = 3 * 60 * 1000;
+
+async function verifyProxyClientToken(req, query = {}) {
+  if (query && query.pt && verifyProxyTicket(query.pt, ['stream', 'media', 'img', 'music'])) {
+    return { ok: true, clientKey: 'pt:' + String(query.pt).slice(-12) };
+  }
+  const authHeader = (req && req.headers && req.headers.authorization) ? String(req.headers.authorization) : '';
+  const bearerToken = authHeader.toLowerCase().startsWith('bearer ') ? authHeader.slice(7).trim() : '';
+  const token = String((query && query.token) || bearerToken || '').trim();
+  const deviceId = sanitizeDeviceId((query && query.deviceId) || '');
+  if (token) {
+    const cacheKey = token + '|' + deviceId;
+    const cached = proxyAuthCache.get(cacheKey);
+    if (cached && (Date.now() - cached.ts) < PROXY_AUTH_TTL_MS) {
+      return cached.ok ? { ok: true, clientKey: cached.clientKey } : { ok: false };
+    }
+    const uid = verify(token);
+    if (uid) {
+      try {
+        const cols = await store.init();
+        const user = await findById(cols.users, uid);
+        let valid = Boolean(user && !expired(user));
+        if (valid && deviceId) {
+          const dev = await findById(cols.devices, deviceId);
+          valid = Boolean(dev && (String(dev.userId) === String(uid) || String(dev.reassignedFrom || '') === String(uid)));
+        }
+        const clientKey = valid ? ('dev:' + (deviceId || String(uid))) : '';
+        if (proxyAuthCache.size >= 1000) proxyAuthCache.delete(proxyAuthCache.keys().next().value);
+        proxyAuthCache.set(cacheKey, { ok: valid, clientKey, ts: Date.now() });
+        if (valid) return { ok: true, clientKey };
+      } catch (eAuth) {}
+    }
+  }
+  if (req && await isAdminRequest(req)) {
+    return { ok: true, clientKey: 'admin' };
+  }
+  return { ok: false };
+}
+
+let catalogHostIndexCache = { ts: 0, mediaHosts: new Set(), imageHosts: new Set() };
+const CATALOG_HOST_INDEX_TTL_MS = 5 * 60 * 1000;
+const SAFE_PUBLIC_IMAGE_HOST_RE = /(?:^|\.)(?:unsplash\.com|mzstatic\.com|sndcdn\.com|tmdb\.org|ytimg\.com|ggpht\.com|dropbox\.com|dropboxusercontent\.com|imgur\.com|wikimedia\.org)$/i;
+
+function extractHostsIntoSets(m3uText, mediaHosts, imageHosts) {
+  if (!m3uText || typeof m3uText !== 'string') return;
+  const logoRe = /tvg-logo="([^"]+)"/gi;
+  let lm;
+  while ((lm = logoRe.exec(m3uText)) !== null) {
+    try {
+      const h = new URL(lm[1]).hostname.toLowerCase();
+      if (h) imageHosts.add(h);
+    } catch (e) {}
+  }
+  const lines = m3uText.split(/\r?\n/);
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i].trim();
+    if (!line || line.charAt(0) === '#') continue;
+    try {
+      const clean = unwrapNestedStreamUrl(line);
+      const h = new URL(clean).hostname.toLowerCase();
+      if (h) mediaHosts.add(h);
+    } catch (e) {}
+  }
+}
+
+async function getCatalogHostIndex() {
+  const now = Date.now();
+  if (catalogHostIndexCache.ts > 0 && (now - catalogHostIndexCache.ts) < CATALOG_HOST_INDEX_TTL_MS) {
+    return catalogHostIndexCache;
+  }
+  const mediaHosts = new Set();
+  const imageHosts = new Set();
+  try {
+    const cols = await store.init();
+    const pls = await cols.playlists.find({}, { _id: 1, url: 1, expiresAt: 1, customM3u: 1 });
+    for (const pl of (pls || [])) {
+      if (!pl || playlistExpired(pl)) continue;
+      if (pl.url) {
+        try { mediaHosts.add(new URL(pl.url).hostname.toLowerCase()); } catch (e) {}
+      }
+      const cached = playlistContentCache.get(String(pl._id));
+      const text = (cached && cached.text) || pl.customM3u || '';
+      if (text) extractHostsIntoSets(text, mediaHosts, imageHosts);
+    }
+    for (const extEntry of m3uCache.values()) {
+      if (extEntry && extEntry.text) extractHostsIntoSets(extEntry.text, mediaHosts, imageHosts);
+    }
+  } catch (eIdx) {}
+  catalogHostIndexCache = { ts: now, mediaHosts, imageHosts };
+  return catalogHostIndexCache;
+}
+
+function invalidateCatalogHostIndex() {
+  catalogHostIndexCache.ts = 0;
+}
+
+function hasSameSiteReferer(req) {
+  if (!req || !req.headers) return false;
+  const ref = String(req.headers.referer || req.headers.origin || '').trim();
+  if (!ref) return false;
+  try {
+    const refHost = new URL(ref).hostname.toLowerCase();
+    const reqHost = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].split(':')[0].trim().toLowerCase();
+    if (reqHost && refHost === reqHost) return true;
+    return /(?:^|\.)(?:teamg\.store|onrender\.com|localhost|127\.0\.0\.1)$/i.test(refHost);
+  } catch (e) {
+    return false;
+  }
+}
+
+async function authorizeMediaProxyRequest(req, query, targetUrl) {
+  const auth = await verifyProxyClientToken(req, query);
+  if (auth.ok) return { ok: true, authed: true, clientKey: auth.clientKey };
+  // Zero-disruption fallback for TVs running cached pre-update UI:
+  // allow ONLY upstream hosts that belong to this OTT's own active playlists.
+  try {
+    const host = new URL(unwrapNestedStreamUrl(targetUrl)).hostname.toLowerCase();
+    if (!host) return { ok: false };
+    const idx = await getCatalogHostIndex();
+    if (idx.mediaHosts.has(host) || ((idx.mediaHosts.has('www.dropbox.com') || idx.mediaHosts.has('dl.dropboxusercontent.com')) && /(?:^|\.)dropbox(?:usercontent)?\.com$/i.test(host))) {
+      return { ok: true, authed: false, clientKey: 'cat:' + clientIpOf(req) };
+    }
+  } catch (e) {}
+  return { ok: false };
+}
+
+async function authorizeImgProxyRequest(req, query, targetUrl) {
+  const auth = await verifyProxyClientToken(req, query);
+  if (auth.ok) return { ok: true };
+  try {
+    const host = new URL(targetUrl).hostname.toLowerCase();
+    if (!host) return { ok: false };
+    if (SAFE_PUBLIC_IMAGE_HOST_RE.test(host) || hasSameSiteReferer(req)) {
+      return { ok: true };
+    }
+    const idx = await getCatalogHostIndex();
+    if (idx.imageHosts.has(host) || idx.mediaHosts.has(host)) {
+      return { ok: true };
+    }
+  } catch (e) {}
+  return { ok: false };
 }
 
 // Admin real con usuario+password (vive en la misma colección users con role).
@@ -1343,7 +1522,8 @@ async function handle(req, res, pathname, query, body) {
     const fwdHost = (req.headers && (req.headers['x-forwarded-host'] || req.headers.host)) ? String(req.headers['x-forwarded-host'] || req.headers.host).split(',')[0].trim() : 'ott.teamg.store';
     const baseUrl = fwdProto + '://' + fwdHost;
     const isFresh = (query.refresh === '1' || !!query._cb);
-    const m3uText = await ottMusic.buildMusicM3u(baseUrl, query.q || '', isFresh);
+    const musicTicket = signProxyTicket('music', 86400);
+    const m3uText = await ottMusic.buildMusicM3u(baseUrl, query.q || '', isFresh, musicTicket);
     res.writeHead(200, {
       'Content-Type': 'text/plain; charset=utf-8',
       'Cache-Control': 'no-cache, no-store, must-revalidate'
@@ -1504,6 +1684,8 @@ function fetchWithRedirects(targetUrl, options, maxRedirects, callback) {
     const target = unwrapNestedStreamUrl(query.url || '');
     if (!target) return json(res, 400, { ok: false, error: 'Falta url' });
     if (isBlockedInternalUrl(target)) return json(res, 400, { ok: false, error: 'URL no permitida' });
+    const access = await authorizeMediaProxyRequest(req, query, target);
+    if (!access.ok) return json(res, 403, { ok: false, audioTracks: [], duration: 0, error: 'Acceso no autorizado' });
     try {
       const result = await require('./android-audio').probeTracks(target);
       return json(res, 200, { ok: true, audioTracks: result.audioTracks || [], duration: result.duration || 0 });
@@ -1527,6 +1709,10 @@ function fetchWithRedirects(targetUrl, options, maxRedirects, callback) {
     }
     if (isBlockedInternalUrl(target)) {
       return json(res, 400, {ok:false,error:'URL no permitida'});
+    }
+    const subAccess = await authorizeMediaProxyRequest(req, query, target);
+    if (!subAccess.ok) {
+      return json(res, 403, {ok:false,error:'Acceso no autorizado'});
     }
     let finished = false, request, upstream, chunks = [], bytes = 0;
     function fail(code) {
@@ -2207,6 +2393,8 @@ function handleStream(req, res, query) {
           url: redirectUrl,
           manifestOnly: query.manifestOnly,
           httpSegments: query.httpSegments,
+          _proxyTicket: query._proxyTicket,
+          _clientKey: query._clientKey,
           _variantDepth: query._variantDepth,
           _redirectDepth: (query._redirectDepth || 0) + 1
         });
@@ -2292,11 +2480,14 @@ function handleStream(req, res, query) {
               url: bestVariantUrl,
               manifestOnly: query.manifestOnly,
               httpSegments: query.httpSegments,
+              _proxyTicket: query._proxyTicket,
+              _clientKey: query._clientKey,
               _variantDepth: 1
             });
           }
         }
 
+        const childTicketSuffix = query._proxyTicket ? ('&pt=' + encodeURIComponent(query._proxyTicket)) : '';
         const outLines = [];
         for (let i = 0; i < lines.length; i++) {
           const line = lines[i];
@@ -2325,7 +2516,7 @@ function handleStream(req, res, query) {
             outLines.push(l.replace(/URI="(.*?)"/i, (match, uri) => {
               try {
                 const absKey = new URL(uri, targetUrl).href;
-                return 'URI="/api/ott/stream?url=' + encodeURIComponent(absKey) + '"';
+                return 'URI="/api/ott/stream?url=' + encodeURIComponent(absKey) + childTicketSuffix + '"';
               } catch (e) { return match; }
             }));
             continue;
@@ -2352,7 +2543,7 @@ function handleStream(req, res, query) {
               if (isNetcastHttpSegments) {
                 const isChildM3u8 = /\.(?:m3u8)(?:[?#]|$)|\/playlist\/|\/chunks\./i.test(absChunk);
                 if (isChildM3u8) {
-                  outLines.push('http://' + hostHeader + '/api/ott/stream.m3u8?manifestOnly=1&httpSegments=1&url=' + encodeURIComponent(absChunk));
+                  outLines.push('http://' + hostHeader + '/api/ott/stream.m3u8?manifestOnly=1&httpSegments=1&url=' + encodeURIComponent(absChunk) + childTicketSuffix);
                 } else {
                   outLines.push(absChunk.replace(/^https:\/\//i, 'http://'));
                 }
@@ -2365,7 +2556,7 @@ function handleStream(req, res, query) {
             const proto = isLegacyNetcastReq
               ? 'http'
               : ((req && req.headers && req.headers['x-forwarded-proto']) ? req.headers['x-forwarded-proto'].split(',')[0].trim() : 'https');
-            outLines.push(proto + '://' + hostHeader + '/api/ott/stream' + ext + '?url=' + encodeURIComponent(absChunk));
+            outLines.push(proto + '://' + hostHeader + '/api/ott/stream' + ext + '?url=' + encodeURIComponent(absChunk) + childTicketSuffix);
           } catch (e) {
             outLines.push(l);
           }
@@ -2485,4 +2676,25 @@ function handleStream(req, res, query) {
   clientReq.end();
 }
 
-module.exports = { handle, handleStream, isAdminRequest, isBlockedInternalUrl, isBlockedIpAddress, unwrapNestedStreamUrl, safeDnsLookup, assertSafeRemoteUrl, normalizeColor, normalizeBadge, normalizeExpires, playlistExpired, summarizePlaylistAdditions, buildCatalogShowcase, HALLOWEEN_ORANGE };
+async function handleStreamRequest(req, res, query = {}) {
+  if (req.method === 'OPTIONS') {
+    return handleStream(req, res, query);
+  }
+  const targetUrl = unwrapNestedStreamUrl(query.url || '');
+  if (!targetUrl || (targetUrl.indexOf('http://') !== 0 && targetUrl.indexOf('https://') !== 0) || isBlockedInternalUrl(targetUrl)) {
+    res.writeHead(400, { 'Content-Type': 'text/plain', 'Access-Control-Allow-Origin': '*' });
+    return res.end('Invalid URL');
+  }
+  const access = await authorizeMediaProxyRequest(req, query, targetUrl);
+  if (!access.ok) {
+    res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8', 'Access-Control-Allow-Origin': '*' });
+    return res.end('Forbidden');
+  }
+  const enrichedQuery = Object.assign({}, query, {
+    _clientKey: access.clientKey || '',
+    _proxyTicket: (query.pt && verifyProxyTicket(query.pt, ['stream', 'media'])) ? query.pt : signProxyTicket('stream', 43200)
+  });
+  return handleStream(req, res, enrichedQuery);
+}
+
+module.exports = { handle, handleStream, handleStreamRequest, signProxyTicket, verifyProxyTicket, authorizeMediaProxyRequest, authorizeImgProxyRequest, invalidateCatalogHostIndex, isAdminRequest, isBlockedInternalUrl, isBlockedIpAddress, unwrapNestedStreamUrl, safeDnsLookup, assertSafeRemoteUrl, normalizeColor, normalizeBadge, normalizeExpires, playlistExpired, summarizePlaylistAdditions, buildCatalogShowcase, HALLOWEEN_ORANGE };

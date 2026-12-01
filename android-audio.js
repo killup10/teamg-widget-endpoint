@@ -6,6 +6,53 @@ const crypto = require('node:crypto');
 const { spawn, spawnSync } = require('node:child_process');
 const sessions = new Map(), codecs = new Map(), probes = new Map();
 const trackLists = new Map(), trackProbes = new Map(), remuxProcs = new Map();
+const MAX_ACTIVE_TRACK_PROBES = 2;
+const MAX_QUEUED_TRACK_PROBES = 8;
+let activeTrackProbesCount = 0;
+const trackProbeQueue = [];
+
+function acquireTrackProbeSlot(timeoutMs = 6000) {
+  if (activeTrackProbesCount < MAX_ACTIVE_TRACK_PROBES) {
+    activeTrackProbesCount++;
+    let released = false;
+    return Promise.resolve(() => {
+      if (released) return;
+      released = true;
+      activeTrackProbesCount = Math.max(0, activeTrackProbesCount - 1);
+      const next = trackProbeQueue.shift();
+      if (next) next();
+    });
+  }
+  if (trackProbeQueue.length >= MAX_QUEUED_TRACK_PROBES) {
+    return Promise.reject(new Error('Análisis de pistas de audio ocupado. Intenta nuevamente.'));
+  }
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const grant = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      activeTrackProbesCount++;
+      let released = false;
+      resolve(() => {
+        if (released) return;
+        released = true;
+        activeTrackProbesCount = Math.max(0, activeTrackProbesCount - 1);
+        const next = trackProbeQueue.shift();
+        if (next) next();
+      });
+    };
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      const idx = trackProbeQueue.indexOf(grant);
+      if (idx !== -1) trackProbeQueue.splice(idx, 1);
+      reject(new Error('Análisis de pistas de audio ocupado. Intenta nuevamente.'));
+    }, timeoutMs);
+    if (timer.unref) timer.unref();
+    trackProbeQueue.push(grant);
+  });
+}
 const LANG_LABELS = {
   jpn: 'Japonés', ja: 'Japonés', jap: 'Japonés',
   eng: 'Inglés', en: 'Inglés',
@@ -118,37 +165,43 @@ async function probeTracks(rawUrl) {
     return { audioTracks: cached.audioTracks, duration: cached.duration };
   }
   if (trackProbes.has(url)) return trackProbes.get(url);
-  if (trackProbes.size >= 4) throw new Error('Análisis de pistas de audio ocupado. Intenta nuevamente.');
-  const pending = new Promise((resolve, reject) => {
-    let stderr = '', timedOut = false;
-    const startedAt = Date.now();
-    const child = spawn(bin(), [
-      '-hide_banner', '-nostdin', '-loglevel', 'info',
-      '-rw_timeout', '8000000',
-      '-protocol_whitelist', 'http,https,tcp,tls,crypto',
-      '-analyzeduration', '3000000', '-probesize', '3000000',
-      '-i', url
-    ], { windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'] });
-    const timer = setTimeout(() => { timedOut = true; child.kill('SIGKILL'); }, 8000);
-    child.stderr.on('data', chunk => { stderr = (stderr + chunk).slice(-65536); });
-    child.on('error', () => { clearTimeout(timer); reject(new Error('Motor de análisis de audio no disponible')); });
-    child.on('close', (code, signal) => {
-      clearTimeout(timer);
-      const parsed = parseAudioTracksFromStderr(stderr);
-      if (!parsed.audioTracks.length) {
-        const diagnosticLines = stderr.split(/\r?\n/).filter(line =>
-          /(?:error|failed|denied|HTTP error|invalid data|not found|timed out|TLS|SSL|protocol)/i.test(line)
-        );
-        const diagnostic = diagnosticLines.join(' ').replace(/https?:\/\/[^\s'"<>]+/gi, '[fuente]').slice(-500);
-        if (timedOut) return reject(new Error('Tiempo agotado al consultar pistas de audio'));
-        return reject(new Error(diagnostic || ('FFmpeg no encontró pistas de audio (código ' + code +
-          ', señal ' + (signal || 'ninguna') + ', ' + (Date.now() - startedAt) + ' ms)')));
-      }
-      if (trackLists.size >= 500) trackLists.delete(trackLists.keys().next().value);
-      trackLists.set(url, { audioTracks: parsed.audioTracks, duration: parsed.duration, ts: Date.now() });
-      resolve(parsed);
-    });
-  }).finally(() => trackProbes.delete(url));
+  const pending = (async () => {
+    const releaseSlot = await acquireTrackProbeSlot(6000);
+    try {
+      return await new Promise((resolve, reject) => {
+        let stderr = '', timedOut = false;
+        const startedAt = Date.now();
+        const child = spawn(bin(), [
+          '-hide_banner', '-nostdin', '-loglevel', 'info',
+          '-rw_timeout', '8000000',
+          '-protocol_whitelist', 'http,https,tcp,tls,crypto',
+          '-analyzeduration', '3000000', '-probesize', '3000000',
+          '-i', url
+        ], { windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'] });
+        const timer = setTimeout(() => { timedOut = true; child.kill('SIGKILL'); }, 8000);
+        child.stderr.on('data', chunk => { stderr = (stderr + chunk).slice(-65536); });
+        child.on('error', () => { clearTimeout(timer); reject(new Error('Motor de análisis de audio no disponible')); });
+        child.on('close', (code, signal) => {
+          clearTimeout(timer);
+          const parsed = parseAudioTracksFromStderr(stderr);
+          if (!parsed.audioTracks.length) {
+            const diagnosticLines = stderr.split(/\r?\n/).filter(line =>
+              /(?:error|failed|denied|HTTP error|invalid data|not found|timed out|TLS|SSL|protocol)/i.test(line)
+            );
+            const diagnostic = diagnosticLines.join(' ').replace(/https?:\/\/[^\s'"<>]+/gi, '[fuente]').slice(-500);
+            if (timedOut) return reject(new Error('Tiempo agotado al consultar pistas de audio'));
+            return reject(new Error(diagnostic || ('FFmpeg no encontró pistas de audio (código ' + code +
+              ', señal ' + (signal || 'ninguna') + ', ' + (Date.now() - startedAt) + ' ms)')));
+          }
+          if (trackLists.size >= 500) trackLists.delete(trackLists.keys().next().value);
+          trackLists.set(url, { audioTracks: parsed.audioTracks, duration: parsed.duration, ts: Date.now() });
+          resolve(parsed);
+        });
+      });
+    } finally {
+      releaseSlot();
+    }
+  })().finally(() => trackProbes.delete(url));
   trackProbes.set(url, pending);
   return pending;
 }
@@ -208,32 +261,51 @@ function streamAudioTrack(req, res, rawUrl, query = {}) {
       ...extraOutArgs,
       'pipe:1'
     );
-    const clientKey = String((req.headers && (req.headers['x-forwarded-for'] || req.headers['user-agent'])) || 'default').slice(0, 120);
+    const fallbackIp = String((req.headers && (req.headers['cf-connecting-ip'] || req.headers['x-forwarded-for'] || req.headers['user-agent'])) || 'default').split(',')[0].trim();
+    const clientKey = String(query._clientKey || (query.deviceId ? ('dev:' + query.deviceId) : fallbackIp)).slice(0, 120);
     if (remuxProcs.has(clientKey)) {
-      try { remuxProcs.get(clientKey)(); } catch {}
+      try { remuxProcs.get(clientKey).cleanup(); } catch {}
       remuxProcs.delete(clientKey);
     }
+    const nowRemux = Date.now();
+    for (const [k, procEntry] of remuxProcs.entries()) {
+      if (!procEntry || procEntry.closed || (procEntry.child && procEntry.child.exitCode !== null) || (nowRemux - procEntry.lastActiveAt) > 90000) {
+        try { if (procEntry && procEntry.cleanup) procEntry.cleanup(); } catch {}
+        remuxProcs.delete(k);
+      }
+    }
     if (remuxProcs.size >= MAX_SESSIONS * 2) {
-      const oldestKey = remuxProcs.keys().next().value;
-      try { remuxProcs.get(oldestKey)(); } catch {}
-      remuxProcs.delete(oldestKey);
+      res.writeHead(503, { 'Content-Type': 'text/plain; charset=utf-8', 'Access-Control-Allow-Origin': '*' });
+      return res.end('Conversión de audio ocupada temporalmente');
     }
     const child = spawn(bin(), ffArgs, { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
-    let closed = false;
+    const procState = {
+      child,
+      closed: false,
+      lastActiveAt: Date.now(),
+      cleanup: null
+    };
     const cleanup = () => {
-      if (closed) return;
-      closed = true;
-      if (remuxProcs.get(clientKey) === cleanup) remuxProcs.delete(clientKey);
+      if (procState.closed) return;
+      procState.closed = true;
+      clearInterval(idleWatchdog);
+      if (remuxProcs.get(clientKey) === procState) remuxProcs.delete(clientKey);
       if (child.exitCode === null) {
         try { child.kill('SIGKILL'); } catch {}
       }
     };
-    remuxProcs.set(clientKey, cleanup);
+    procState.cleanup = cleanup;
+    const idleWatchdog = setInterval(() => {
+      if (Date.now() - procState.lastActiveAt > 90000) cleanup();
+    }, 30000);
+    if (idleWatchdog.unref) idleWatchdog.unref();
+    remuxProcs.set(clientKey, procState);
     const maxLifeTimer = setTimeout(cleanup, MAX_VOD_REMUX_MS);
     if (maxLifeTimer.unref) maxLifeTimer.unref();
     req.on && req.on('close', () => { clearTimeout(maxLifeTimer); cleanup(); });
     res.on && res.on('close', () => { clearTimeout(maxLifeTimer); cleanup(); });
     res.writeHead(200, headers);
+    child.stdout.on('data', () => { procState.lastActiveAt = Date.now(); });
     child.stdout.pipe(res);
     child.on('close', () => { clearTimeout(maxLifeTimer); cleanup(); });
     child.on('error', () => {

@@ -713,13 +713,33 @@ function sanitizeM3uField(str) {
   return String(str || '').replace(/[\r\n"]/g, ' ').replace(/\s+/g, ' ').trim();
 }
 
-function buildTrackStreamUrl(baseUrl, track) {
+const SAFE_MUSIC_REDIRECT_HOST_RE = /(?:^|\.)(?:sndcdn\.com|soundcloud\.com|mzstatic\.com|apple\.com|dzcdn\.net|deezer\.com|dropbox\.com|dropboxusercontent\.com|akamaized\.net|googlevideo\.com|streamtheworld\.com|mdstrm\.com|fluxfm\.de|ibizaglobalradio\.com)$/i;
+
+function isAllowedMusicDirectSrc(directSrc, query) {
+  try {
+    const parsed = new URL(directSrc);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
+    const ottApi = require('./ott-api');
+    if (typeof ottApi.isBlockedInternalUrl === 'function' && ottApi.isBlockedInternalUrl(directSrc)) {
+      return false;
+    }
+    if (query && query.pt && typeof ottApi.verifyProxyTicket === 'function' && ottApi.verifyProxyTicket(query.pt, ['music', 'stream', 'media'])) {
+      return true;
+    }
+    return SAFE_MUSIC_REDIRECT_HOST_RE.test(parsed.hostname.toLowerCase());
+  } catch (e) {
+    return false;
+  }
+}
+
+function buildTrackStreamUrl(baseUrl, track, proxyTicket = '') {
   const params = new URLSearchParams();
   params.set('artist', track.artist || '');
   params.set('title', track.title || '');
   if (track.youtubeId) params.set('v', track.youtubeId);
   if (track.directUrl) params.set('src', track.directUrl);
   if (track.durationSec) params.set('dur', String(track.durationSec));
+  if (proxyTicket) params.set('pt', proxyTicket);
   return baseUrl + '/api/ott/music/stream.mp4?' + params.toString();
 }
 
@@ -728,7 +748,7 @@ function buildRadioStreamUrl(baseUrl, radio) {
   return baseUrl + '/api/ott/music/radio' + ext + '?id=' + encodeURIComponent(radio.id);
 }
 
-async function buildMusicM3u(baseUrl, searchQuery = '', forceFresh = false) {
+async function buildMusicM3u(baseUrl, searchQuery = '', forceFresh = false, proxyTicket = '') {
   const q = String(searchQuery || '').trim();
   const lines = ['#EXTM3U'];
 
@@ -772,7 +792,7 @@ async function buildMusicM3u(baseUrl, searchQuery = '', forceFresh = false) {
       const logo = sanitizeM3uField(track.cover);
       const grp = sanitizeM3uField(track.group || '🔍 Resultados de Búsqueda');
       lines.push('#EXTINF:-1 tvg-logo="' + logo + '" group-title="' + grp + '",' + displayName);
-      lines.push(buildTrackStreamUrl(baseUrl, track));
+      lines.push(buildTrackStreamUrl(baseUrl, track, proxyTicket));
     }
 
     // Si iTunes no devolvió resultados (o sin internet), permitir reproducir la búsqueda directa en YouTube
@@ -782,11 +802,11 @@ async function buildMusicM3u(baseUrl, searchQuery = '', forceFresh = false) {
           const displayName = sanitizeM3uField(cur.title + ' — ' + cur.artist);
           const logo = sanitizeM3uField(cur.cover);
           lines.push('#EXTINF:-1 tvg-logo="' + logo + '" group-title="' + sanitizeM3uField(cur.group) + '",' + displayName);
-          lines.push(buildTrackStreamUrl(baseUrl, cur));
+          lines.push(buildTrackStreamUrl(baseUrl, cur, proxyTicket));
         }
       }
       lines.push('#EXTINF:-1 tvg-logo="https://images.unsplash.com/photo-1511671782779-c97d3d27a1d4?w=200&q=75&auto=format&fit=crop&q=80" group-title="🔍 Resultados de Búsqueda",' + sanitizeM3uField(q + ' — Búsqueda Directa'));
-      lines.push(buildTrackStreamUrl(baseUrl, { artist: '', title: q }));
+      lines.push(buildTrackStreamUrl(baseUrl, { artist: '', title: q }, proxyTicket));
     }
 
     return lines.join('\n') + '\n';
@@ -816,7 +836,7 @@ async function buildMusicM3u(baseUrl, searchQuery = '', forceFresh = false) {
     const displayName = sanitizeM3uField(track.title + ' — ' + track.artist);
     const logo = sanitizeM3uField(track.cover);
     lines.push('#EXTINF:-1 tvg-logo="' + logo + '" group-title="🔥 Más Escuchado",' + displayName);
-    lines.push(buildTrackStreamUrl(baseUrl, track));
+    lines.push(buildTrackStreamUrl(baseUrl, track, proxyTicket));
   }
 
   // 2. 📻 Radios en Vivo 24/7
@@ -834,7 +854,7 @@ async function buildMusicM3u(baseUrl, searchQuery = '', forceFresh = false) {
     const logo = sanitizeM3uField(track.cover);
     const grp = sanitizeM3uField(track.group);
     lines.push('#EXTINF:-1 tvg-logo="' + logo + '" group-title="' + grp + '",' + displayName);
-    lines.push(buildTrackStreamUrl(baseUrl, track));
+    lines.push(buildTrackStreamUrl(baseUrl, track, proxyTicket));
   }
 
   return lines.join('\n') + '\n';
@@ -1697,7 +1717,14 @@ async function handleMusicStream(req, res, pathname, query) {
 
   // 2. Canción bajo demanda (/api/ott/music/stream.mp4?artist=...&title=...)
   const directSrc = String(query.src || '').trim();
-  if (directSrc && /^https?:\/\//i.test(directSrc)) {
+  if (directSrc) {
+    if (!/^https?:\/\//i.test(directSrc) || !isAllowedMusicDirectSrc(directSrc, query)) {
+      res.writeHead(403, {
+        'Content-Type': 'application/json; charset=utf-8',
+        'Access-Control-Allow-Origin': '*'
+      });
+      return res.end(JSON.stringify({ ok: false, error: 'Origen de redirección musical no permitido' }));
+    }
     let finalUrl = directSrc;
     if (finalUrl.includes('dropbox.com')) {
       finalUrl = finalUrl.replace(/[?&]dl=0/, '').replace(/[?&]raw=1/, '');
@@ -2192,7 +2219,7 @@ function warmTopCuratedTracks() {
     } catch (_) {}
   }, 2000);
 }
-if (typeof process !== 'undefined' && process.env && process.env.ENABLE_DEEZER_PROXY === '1') warmTopCuratedTracks();
+if (typeof process !== 'undefined' && process.env && process.env.ENABLE_DEEZER_PROXY === '1' && process.env.ENABLE_MUSIC_STARTUP_PREWARM === '1') warmTopCuratedTracks();
 
 module.exports = {
   LIVE_RADIOS,

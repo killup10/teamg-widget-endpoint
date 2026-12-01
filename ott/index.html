@@ -2382,10 +2382,22 @@ function resolveIconUrl(url) {
       if (u.indexOf('w=') === -1) u += (u.indexOf('?') === -1 ? '?' : '&') + 'w=200&q=75';
     }
     var hostBase = (API_BASE || '').replace(/^https:/, 'http:');
-    return hostBase + '/api/ott/img?url=' + encodeURIComponent(u);
+    return appendOttProxyAuth(hostBase + '/api/ott/img?url=' + encodeURIComponent(u));
   }
   return u;
 }
+
+function appendOttProxyAuth(proxyUrl) {
+  if (!proxyUrl || typeof state === 'undefined' || !state || !state.auth || !state.auth.token) return proxyUrl;
+  if (proxyUrl.indexOf('token=') !== -1 || proxyUrl.indexOf('pt=') !== -1) return proxyUrl;
+  var sep = proxyUrl.indexOf('?') === -1 ? '?' : '&';
+  var out = proxyUrl + sep + 'token=' + encodeURIComponent(state.auth.token);
+  if (state.auth.deviceId) {
+    out += '&deviceId=' + encodeURIComponent(state.auth.deviceId);
+  }
+  return out;
+}
+
 
 function fitTvImage(img) {
   if (!img || !img.parentNode) return;
@@ -8722,8 +8734,10 @@ function probeSubtitles(rawUrl, channelSubs) {
   if (typeof applySubtitleStyles === 'function') applySubtitleStyles();
   if (channelSubs) {
     var subtitleUrl = resolveIconUrl(channelSubs);
+    var proxiedSubUrl = (API_BASE || '') + '/api/ott/subtitles?url=' + encodeURIComponent(subtitleUrl);
+    if (typeof appendOttProxyAuth === 'function') proxiedSubUrl = appendOttProxyAuth(proxiedSubUrl);
     state.activeSubTracks.push({id:'custom', type:'external',
-      url:subtitleUrl.indexOf('/api/ott/subtitle/') !== -1 ? subtitleUrl : (API_BASE || '') + '/api/ott/subtitles?url=' + encodeURIComponent(subtitleUrl),
+      url:subtitleUrl.indexOf('/api/ott/subtitle/') !== -1 ? subtitleUrl : proxiedSubUrl,
       name:'Subtítulos externos'});
   }
   // Embedded tracks are read by the native player, never by downloading the movie on Render.
@@ -8986,6 +9000,7 @@ function playItem(c, recovering) {
       ? window.location.host
       : 'ott.teamg.store';
     playUrl = proto + '//' + httpHost + '/api/ott/stream' + ext + '?url=' + encodeURIComponent(streamUrl);
+    if (typeof appendOttProxyAuth === 'function') playUrl = appendOttProxyAuth(playUrl);
   }
 
   // 2. Detección de motor: MediaPlayer (solo TVs NetCast muy antiguas 2011-2013) vs HTML5 (estándar moderno en webOS, Tizen, Android TV y navegadores)
@@ -9079,6 +9094,7 @@ function playItem(c, recovering) {
       var resolvedPlayUrl = needsHttpSegments
         ? ('http://' + netcastHost + '/api/ott/stream.m3u8?manifestOnly=1&httpSegments=1&url=' + encodeURIComponent(targetHls))
         : (variant ? variant.url : playUrl);
+      if (needsHttpSegments && typeof appendOttProxyAuth === 'function') resolvedPlayUrl = appendOttProxyAuth(resolvedPlayUrl);
       startSelectedPlayer(resolvedPlayUrl);
     };
     if (!state._hlsVariantCache) state._hlsVariantCache = {};
@@ -9088,6 +9104,7 @@ function playItem(c, recovering) {
       applyNetcastVariant(state._hlsVariantCache[rawStreamUrl]);
     } else {
       var manifestUrl = (API_BASE || '') + '/api/ott/stream.m3u8?manifestOnly=1&url=' + encodeURIComponent(rawStreamUrl);
+      if (typeof appendOttProxyAuth === 'function') manifestUrl = appendOttProxyAuth(manifestUrl);
       state.cancelHlsVariant = TeamGHlsVariant.resolve(rawStreamUrl, function(variant) {
         if (state.screen !== 'player' || state.playerGeneration !== variantGeneration) return;
         state._hlsVariantCache[rawStreamUrl] = variant || null;
@@ -9101,7 +9118,9 @@ function playItem(c, recovering) {
       var vodAudioGen = state.playerGeneration;
       var vodRawUrl = (typeof getRawPlaybackUrl === 'function' ? getRawPlaybackUrl() : '') || streamUrl;
       if (vodRawUrl && vodRawUrl.indexOf('/api/ott/music/') === -1) {
-        apiCall('GET', '/api/ott/audio-tracks?url=' + encodeURIComponent(vodRawUrl), null, function(stA, dataA) {
+        var vodProbePath = '/api/ott/audio-tracks?url=' + encodeURIComponent(vodRawUrl);
+        if (typeof appendOttProxyAuth === 'function') vodProbePath = appendOttProxyAuth(vodProbePath);
+        apiCall('GET', vodProbePath, null, function(stA, dataA) {
           if (state.screen !== 'player' || state.playerGeneration !== vodAudioGen || state.serverAudioTrackActive) return;
           if (stA !== 200 || !dataA || !dataA.ok || !dataA.audioTracks || !dataA.audioTracks.length) return;
           state.probedAudioTracks = dataA.audioTracks;
@@ -9237,6 +9256,7 @@ function startNetcastPlayer(v, netcastObj, playUrl, streamUrl, c, forceProxy) {
     selectedUrl = streamUrl;
   } else if (forceProxy && !state.recoveryVod && /(?:\.m3u8|\/chunks|\/playlist)/i.test(playUrl + ' ' + streamUrl) && selectedUrl.indexOf('/api/ott/stream') === -1) {
     selectedUrl = 'http://ott.teamg.store/api/ott/stream.m3u8?manifestOnly=1&httpSegments=1&url=' + encodeURIComponent(playUrl || streamUrl);
+    if (typeof appendOttProxyAuth === 'function') selectedUrl = appendOttProxyAuth(selectedUrl);
   }
   // 3. Toda URL hacia teamg.store / ott.teamg.store enviada al reproductor nativo debe usar http:// en puerto 80
   if (/^https:\/\/[^\/]*teamg\.store\//i.test(selectedUrl)) {
@@ -11064,6 +11084,7 @@ function switchServerAudioTrack(trackIdx, explicitStartSec, isSeekOnly) {
     (isLegacyNetcast ? '' : '&format=mp4') +
     '&start=' + startSec +
     '&_t=' + (new Date()).getTime();
+  if (typeof appendOttProxyAuth === 'function') remuxUrl = appendOttProxyAuth(remuxUrl);
 
   var v = $('video-el');
   if (netcastActive) {
@@ -11203,7 +11224,9 @@ $('btnPlayerAudio').onclick = function(e) {
     state.audioProbePending = true;
     var probeGen = state.playerGeneration;
     showToast('Buscando pistas de audio disponibles…');
-    apiCall('GET', '/api/ott/audio-tracks?url=' + encodeURIComponent(rawUrl), null, function(st, data) {
+    var manualProbePath = '/api/ott/audio-tracks?url=' + encodeURIComponent(rawUrl);
+    if (typeof appendOttProxyAuth === 'function') manualProbePath = appendOttProxyAuth(manualProbePath);
+    apiCall('GET', manualProbePath, null, function(st, data) {
       state.audioProbePending = false;
       if (state.screen !== 'player' || state.playerGeneration !== probeGen) return;
       if (st === 200 && data && data.ok && data.audioTracks && data.audioTracks.length > 0) {

@@ -15,7 +15,7 @@
     var value = String(url || '');
     // M3U parsing may already have wrapped the original URL in our proxy.
     if (value.indexOf('/api/ott/img?url=') !== -1) {
-      try { value = decodeURIComponent(value.split('/api/ott/img?url=')[1]); } catch (e) { return url; }
+      try { value = decodeURIComponent(value.split('/api/ott/img?url=')[1].split('&')[0]); } catch (e) { return url; }
     }
     if (/^https?:\/\/is\d+-ssl\.mzstatic\.com\//i.test(value)) {
       value = value.replace(/\/\d+x\d+bb\.[^?]+/i, '/200x200bb.jpg');
