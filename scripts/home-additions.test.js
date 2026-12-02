@@ -2,7 +2,7 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
-const { summarizePlaylistAdditions } = require('../ott-api');
+const { summarizePlaylistAdditions, normalizeRecentAdditionItem } = require('../ott-api');
 
 const html = fs.readFileSync('ott/index.html', 'utf8');
 
@@ -27,17 +27,33 @@ assert.equal(summary.recentAdditions.length, 3, 'Must collapse 3 The Bear episod
 
 const slCard = summary.recentAdditions.find(x => x.name === 'Solo Leveling');
 assert.ok(slCard, 'Solo Leveling must appear in recentAdditions');
-assert.equal(slCard.title, 'Solo Leveling · 2×6');
-assert.equal(slCard.badge, 'NUEVO EP.');
+assert.equal(slCard.title, 'Solo Leveling · T2 E6');
+assert.equal(slCard.badge, 'T2 E6');
 
 const bearCard = summary.recentAdditions.find(x => x.name === 'The Bear');
 assert.ok(bearCard, 'The Bear must appear grouped as 1 card');
-assert.equal(bearCard.title, 'The Bear · T3 (+3 eps)');
-assert.equal(bearCard.badge, '+3 EPS');
+assert.equal(bearCard.title, 'The Bear · T3 E1-E3');
+assert.equal(bearCard.badge, 'T3 E1-E3');
+assert.equal(bearCard.episodeFrom, 1);
 
 const movieCard = summary.recentAdditions.find(x => x.kind === 'movie');
 assert.equal(movieCard.title, 'Gladiador II 4K');
 assert.equal(movieCard.badge, '4K');
+
+// Legacy MongoDB stored series items (with +3 EPS / TEMPORADA) upgrade cleanly to exact T# E#
+const legacySeries = normalizeRecentAdditionItem({
+  kind: 'series',
+  seriesId: 'series_sshp',
+  name: 'Sin senos sí hay paraíso',
+  title: 'Sin senos sí hay paraíso · T4 (+3 eps)',
+  season: 4,
+  episode: 5,
+  addedCount: 3,
+  badge: '+3 EPS',
+  addedAt: nowIso
+});
+assert.equal(legacySeries.title, 'Sin senos sí hay paraíso · T4 E5');
+assert.equal(legacySeries.badge, 'T4 E5');
 
 assert.equal(summary.seriesLatest.find(x => x.id === slCard.seriesId).e, 6);
 
@@ -148,8 +164,8 @@ assert.ok(out.includes('<div class="tile-new-ep-badge">NUEVO E6</div>'), 'Watche
 ctx.setHomeRowMode('new', true);
 out = dom['content-area'].innerHTML;
 assert.ok(!out.includes('home-switch-count'), 'Unread count must clear after opening Recién agregado');
-assert.ok(out.includes('Solo Leveling · 2×6'), 'Must display grouped anime episode');
-assert.ok(out.includes('The Bear · T3 (+3 eps)'), 'Must display grouped series season batch');
+assert.ok(out.includes('Solo Leveling · T2 E6'), 'Must display exact added anime episode T2 E6');
+assert.ok(out.includes('The Bear · T3 E1-E3'), 'Must display exact added series episode range T3 E1-E3');
 assert.ok(out.includes('Gladiador II 4K'), 'Must display 4K edition of newly added movie');
 assert.ok(!out.includes('Gladiador II (2024)'), 'Must NOT duplicate HD edition when 4K edition is already shown');
 

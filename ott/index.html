@@ -5993,6 +5993,29 @@ function isPreferredHomeEdition(candidate, existing) {
   return (candidate._addedMs || 0) > (existing._addedMs || 0);
 }
 
+function formatHomeAdditionDisplay(raw, isLocked) {
+  var name = String((raw && (raw.name || raw.title)) || '');
+  var title = String((raw && (raw.title || raw.name)) || '');
+  var badge = isLocked ? 'PLAN VIP' : String((raw && raw.badge) || 'NUEVO');
+  var isSeries = !!(raw && (raw.kind === 'series' || raw.seriesId));
+  var sNum = Number(raw && raw.season) || 0;
+  var epMax = Number(raw && raw.episode) || 0;
+  if (isSeries && sNum > 0 && epMax > 0) {
+    var epMin = Number(raw && raw.episodeFrom) || 0;
+    var epLabel = (epMin > 0 && epMin < epMax)
+      ? ('T' + sNum + ' E' + epMin + '-E' + epMax)
+      : ('T' + sNum + ' E' + epMax);
+    var baseName = name
+      .replace(/\s*[·\-:]\s*(?:t\d+|\d+×\d+|\+\d+\s*eps?).*$/i, '')
+      .replace(/\s*\(\+\d+\s*eps?\)\s*$/i, '')
+      .replace(/^\s+|\s+$/g, '') || name;
+    name = baseName;
+    title = baseName + ' · ' + epLabel;
+    if (!isLocked) badge = epLabel;
+  }
+  return { name: name, title: title, badge: badge };
+}
+
 function collectHomeAdditions() {
   var all = [];
   var display = [];
@@ -6019,20 +6042,22 @@ function collectHomeAdditions() {
       var dedupKey = String(raw.seriesId || raw.url || ((raw.group || '') + '|' + (raw.name || raw.title))).toLowerCase();
       if (seenGlobal[dedupKey]) continue;
       seenGlobal[dedupKey] = true;
-      var tKey = normalizeHomeDedupTitle(raw.name || raw.title || '');
+      var fmt = formatHomeAdditionDisplay(raw, false);
+      var tKey = normalizeHomeDedupTitle(fmt.name || fmt.title || '');
       var copy = {
         playlistId: pl.id,
         playlistName: pl.name || '',
         id: raw.id || '',
         url: raw.url || '',
         group: raw.group || '',
-        name: raw.name || raw.title || '',
-        title: raw.title || raw.name || '',
+        name: fmt.name,
+        title: fmt.title,
         logo: raw.logo || '',
         seriesId: raw.seriesId || '',
         season: raw.season || 0,
         episode: raw.episode || 0,
-        badge: raw.badge || 'NUEVO',
+        episodeFrom: raw.episodeFrom || 0,
+        badge: fmt.badge,
         addedAt: raw.addedAt || '',
         locked: false,
         _tKey: tKey,
@@ -6072,9 +6097,10 @@ function collectHomeAdditions() {
     if (!sRaw || !(sRaw.title || sRaw.name)) continue;
     var sTs = sRaw.addedAt ? Date.parse(sRaw.addedAt) : 0;
     if (!sTs || !isFinite(sTs) || (nowMs - sTs) > maxAgeMs) continue;
-    var sTitleKey = normalizeHomeDedupTitle(sRaw.name || sRaw.title || '');
+    var sFmt = formatHomeAdditionDisplay(sRaw, true);
+    var sTitleKey = normalizeHomeDedupTitle(sFmt.name || sFmt.title || '');
     if (sTitleKey && titleMap[sTitleKey]) continue;
-    var sDedup = String(sRaw.seriesId || ((sRaw.group || '') + '|' + (sRaw.name || sRaw.title))).toLowerCase();
+    var sDedup = String(sRaw.seriesId || ((sRaw.group || '') + '|' + (sFmt.name || sFmt.title))).toLowerCase();
     if (seenGlobal[sDedup]) continue;
     seenGlobal[sDedup] = true;
     var sPlId = sRaw.playlistId || '__showcase';
@@ -6084,13 +6110,14 @@ function collectHomeAdditions() {
       id: sRaw.id || '',
       url: '',
       group: sRaw.group || '',
-      name: sRaw.name || sRaw.title || '',
-      title: sRaw.title || sRaw.name || '',
+      name: sFmt.name,
+      title: sFmt.title,
       logo: sRaw.logo || '',
       seriesId: sRaw.seriesId || '',
       season: sRaw.season || 0,
       episode: sRaw.episode || 0,
-      badge: 'PLAN VIP',
+      episodeFrom: sRaw.episodeFrom || 0,
+      badge: sFmt.badge,
       addedAt: sRaw.addedAt || '',
       locked: true,
       _tKey: sTitleKey,

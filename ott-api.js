@@ -895,6 +895,7 @@ function summarizePlaylistAdditions(channels, playlistName, nowMs) {
           recentCount: 0,
           recentMaxSeason: 0,
           recentMaxEpisode: 0,
+          recentBySeason: new Map(),
           recentSeasons: new Set()
         };
         seriesBuckets.set(sKey, bucket);
@@ -911,6 +912,14 @@ function summarizePlaylistAdditions(channels, playlistName, nowMs) {
         if ((refNow - addedMs) <= RECENT_ADDITIONS_WINDOW_MS) {
           bucket.recentCount++;
           bucket.recentSeasons.add(sInfo.season);
+          let sStat = bucket.recentBySeason.get(sInfo.season);
+          if (!sStat) {
+            sStat = { minEp: sInfo.episode, maxEp: sInfo.episode, count: 0 };
+            bucket.recentBySeason.set(sInfo.season, sStat);
+          }
+          if (sInfo.episode < sStat.minEp) sStat.minEp = sInfo.episode;
+          if (sInfo.episode > sStat.maxEp) sStat.maxEp = sInfo.episode;
+          sStat.count++;
           if (sInfo.season > bucket.recentMaxSeason || (sInfo.season === bucket.recentMaxSeason && sInfo.episode > bucket.recentMaxEpisode)) {
             bucket.recentMaxSeason = sInfo.season;
             bucket.recentMaxEpisode = sInfo.episode;
@@ -949,18 +958,15 @@ function summarizePlaylistAdditions(channels, playlistName, nowMs) {
       });
     }
     if (b.recentCount > 0) {
-      let title = b.seriesTitle;
-      let badge = 'NUEVO EP.';
-      if (b.recentCount === 1) {
-        title = `${b.seriesTitle} · ${b.recentMaxSeason}×${b.recentMaxEpisode}`;
-        badge = 'NUEVO EP.';
-      } else if (b.recentSeasons.size === 1) {
-        title = `${b.seriesTitle} · T${b.recentMaxSeason} (+${b.recentCount} eps)`;
-        badge = b.recentCount >= 6 ? 'TEMPORADA' : `+${b.recentCount} EPS`;
-      } else {
-        title = `${b.seriesTitle} (+${b.recentCount} eps)`;
-        badge = 'TEMPORADA';
-      }
+      const sNum = b.recentMaxSeason || 1;
+      const sStat = b.recentBySeason.get(sNum);
+      const epMax = (sStat && sStat.maxEp) ? sStat.maxEp : (b.recentMaxEpisode || 1);
+      const epMin = (sStat && sStat.minEp) ? sStat.minEp : epMax;
+      const epLabel = (epMin > 0 && epMin < epMax)
+        ? `T${sNum} E${epMin}-E${epMax}`
+        : `T${sNum} E${epMax}`;
+      const title = `${b.seriesTitle} · ${epLabel}`;
+      const badge = epLabel;
       combined.push({
         _ts: b.latestAddedMs,
         kind: 'series',
@@ -969,8 +975,9 @@ function summarizePlaylistAdditions(channels, playlistName, nowMs) {
         title,
         group: b.group,
         logo: b.logo,
-        season: b.recentMaxSeason || 1,
-        episode: b.recentMaxEpisode || 1,
+        season: sNum,
+        episode: epMax,
+        episodeFrom: epMin,
         addedCount: b.recentCount,
         badge,
         addedAt: new Date(b.latestAddedMs).toISOString()
@@ -1021,6 +1028,28 @@ async function deviceSubscription(cols, dev, user) {
   return { planName: plan ? plan.name : '', months: plan ? plan.months : 0, expiresOn: dates[0] || '' };
 }
 
+function normalizeRecentAdditionItem(item) {
+  if (!item || typeof item !== 'object') return item;
+  const isSeries = item.kind === 'series' || Boolean(item.seriesId);
+  const sNum = Number(item.season) || 0;
+  const epMax = Number(item.episode) || 0;
+  if (!isSeries || sNum <= 0 || epMax <= 0) return item;
+  const epMin = Number(item.episodeFrom) || 0;
+  const epLabel = (epMin > 0 && epMin < epMax)
+    ? `T${sNum} E${epMin}-E${epMax}`
+    : `T${sNum} E${epMax}`;
+  const baseName = String(item.name || item.title || '')
+    .replace(/\s*[·\-:]\s*(?:t\d+|\d+×\d+|\+\d+\s*eps?).*$/i, '')
+    .replace(/\s*\(\+\d+\s*eps?\)\s*$/i, '')
+    .trim() || String(item.name || item.title || '');
+  return {
+    ...item,
+    name: baseName,
+    title: `${baseName} · ${epLabel}`,
+    badge: epLabel
+  };
+}
+
 const pub = (p) => {
   const isHw = isHalloween(p);
   const isNav = isNavidad(p);
@@ -1069,7 +1098,7 @@ const pub = (p) => {
   const recentAdditions = (rawRecent || []).filter((item) => {
     const t = item && item.addedAt ? Date.parse(item.addedAt) : NaN;
     return Number.isFinite(t) && (nowMs - t) <= RECENT_ADDITIONS_WINDOW_MS;
-  });
+  }).map(normalizeRecentAdditionItem);
   const seriesLatest = (rawSeriesLatest || []).filter((item) => {
     const t = item && item.addedAt ? Date.parse(item.addedAt) : NaN;
     return Number.isFinite(t) && (nowMs - t) <= SERIES_LATEST_WINDOW_MS;
@@ -1143,6 +1172,7 @@ function buildCatalogShowcase(pls, devPls) {
         seriesId: item.seriesId || '',
         season: item.season || 0,
         episode: item.episode || 0,
+        episodeFrom: item.episodeFrom || 0,
         badge: item.badge || 'NUEVO',
         addedAt: item.addedAt
       };
@@ -2746,4 +2776,4 @@ async function handleStreamRequest(req, res, query = {}) {
   return handleStream(req, res, enrichedQuery);
 }
 
-module.exports = { handle, handleStream, handleStreamRequest, signProxyTicket, verifyProxyTicket, authorizeMediaProxyRequest, authorizeImgProxyRequest, invalidateCatalogHostIndex, isAdminRequest, isBlockedInternalUrl, isBlockedIpAddress, unwrapNestedStreamUrl, safeDnsLookup, assertSafeRemoteUrl, normalizeColor, normalizeBadge, normalizeExpires, playlistExpired, summarizePlaylistAdditions, buildCatalogShowcase, buildAssignedPlaylists, isHalloween, isNavidad, isAutoAllPlansPlaylist, HALLOWEEN_ORANGE, NAVIDAD_RED };
+module.exports = { handle, handleStream, handleStreamRequest, signProxyTicket, verifyProxyTicket, authorizeMediaProxyRequest, authorizeImgProxyRequest, invalidateCatalogHostIndex, isAdminRequest, isBlockedInternalUrl, isBlockedIpAddress, unwrapNestedStreamUrl, safeDnsLookup, assertSafeRemoteUrl, normalizeColor, normalizeBadge, normalizeExpires, playlistExpired, summarizePlaylistAdditions, normalizeRecentAdditionItem, buildCatalogShowcase, buildAssignedPlaylists, isHalloween, isNavidad, isAutoAllPlansPlaylist, HALLOWEEN_ORANGE, NAVIDAD_RED };
