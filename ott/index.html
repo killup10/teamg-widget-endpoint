@@ -5225,10 +5225,11 @@ function loadPlaylistContent(pl, forceFresh, onReady) {
   state.currentPage = 0;
   if (!state._playlistCache) state._playlistCache = {};
 
+  var PLAYLIST_CLIENT_CACHE_TTL_MS = 900000; // 15 min: evita URLs vencidas tras largos periodos AFK
   var nowTime = (new Date()).getTime();
   if (!forceFresh && state._playlistCache[pl.id]) {
     var cached = state._playlistCache[pl.id];
-    if (cached.time && (nowTime - cached.time < 21600000)) {
+    if (cached.time && (nowTime - cached.time < PLAYLIST_CLIENT_CACHE_TTL_MS)) {
       if (typeof cancelBackgroundPrefetch === 'function') cancelBackgroundPrefetch();
       state.channels = cached.channels;
       state.groups = cached.groups;
@@ -5262,14 +5263,26 @@ function loadPlaylistContent(pl, forceFresh, onReady) {
   updateTopBar();
   updateMainFocus(false);
   showToast('Cargando ' + pl.name + '…');
-  var cbParam = forceFresh ? ('&_cb=' + (new Date()).getTime()) : '';
+  var cbParam = forceFresh ? ('&_cb=' + nowTime) : ('&_t=' + nowTime);
   var murl = (API_BASE || '') + '/api/ott/m3u?token=' + encodeURIComponent(state.auth.token) + '&deviceId=' + encodeURIComponent(state.auth.deviceId) + '&pid=' + encodeURIComponent(pl.id) + cbParam;
-  var adoptedPrefetch = (!forceFresh && state._prefetchXhr && state._prefetchPlId === pl.id && state._prefetchXhr.readyState !== 4);
+  var prefetchFresh = state._prefetchStartedAt && (nowTime - state._prefetchStartedAt < 15000);
+  var adoptedPrefetch = (!forceFresh && prefetchFresh && state._prefetchXhr && state._prefetchPlId === pl.id && state._prefetchXhr.readyState !== 4);
+  if (!adoptedPrefetch && state._prefetchXhr && state._prefetchPlId === pl.id) {
+    try { state._prefetchXhr.abort(); } catch (eStalePf) {}
+    state._prefetchXhr = null;
+    state._prefetchPlId = null;
+    state._prefetchStartedAt = 0;
+  }
   var xhr = adoptedPrefetch ? state._prefetchXhr : new XMLHttpRequest();
   if (adoptedPrefetch) {
     state._prefetchHandedOff = true;
     state._prefetchXhr = null;
     state._prefetchPlId = null;
+    state._prefetchStartedAt = 0;
+    if (state._prefetchTimeoutTimer) {
+      clearTimeout(state._prefetchTimeoutTimer);
+      state._prefetchTimeoutTimer = null;
+    }
   }
   state.playlistRequest = xhr;
   var called = false;
@@ -5346,7 +5359,7 @@ function loadPlaylistContent(pl, forceFresh, onReady) {
       if (state._m3uRetries < 3) {
         state._m3uRetries++;
         showToast('Conectando con el catálogo (' + state._m3uRetries + '/3)...');
-        state.playlistRetryTimer = setTimeout(function() { if (state.playlistLoadId === loadId) loadPlaylistContent(pl, forceFresh); }, 3500);
+        state.playlistRetryTimer = setTimeout(function() { if (state.playlistLoadId === loadId) loadPlaylistContent(pl, true, onReady); }, 2500);
         return;
       }
       state._m3uRetries = 0;
@@ -5370,7 +5383,7 @@ function loadPlaylistContent(pl, forceFresh, onReady) {
   loadTimer = setTimeout(function() {
     handleResult(0, null);
     try { xhr.abort(); } catch (abortError) {}
-  }, 45000);
+  }, 20000);
   state.playlistRequestTimer = loadTimer;
   if (!adoptedPrefetch) {
     try {
@@ -5407,9 +5420,14 @@ function cancelBackgroundPrefetch(keepPlaylistId) {
   }
   if (state._prefetchXhr) {
     if (!keepPlaylistId || state._prefetchPlId !== keepPlaylistId) {
+      if (state._prefetchTimeoutTimer && typeof clearTimeout === 'function') {
+        clearTimeout(state._prefetchTimeoutTimer);
+        state._prefetchTimeoutTimer = null;
+      }
       try { state._prefetchXhr.abort(); } catch (ePfAbort) {}
       state._prefetchXhr = null;
       state._prefetchPlId = null;
+      state._prefetchStartedAt = 0;
       state._prefetchHandedOff = false;
     }
   }
@@ -5427,25 +5445,30 @@ function prefetchPlaylistInBackground(pl, isPrimary, onDone) {
   if (!state._playlistCache) state._playlistCache = {};
   var nowTime = (new Date()).getTime();
   var existing = state._playlistCache[pl.id];
-  if (existing && existing.time && (nowTime - existing.time < 21600000) && !(state._forceFreshPlaylists && state._forceFreshPlaylists[pl.id])) {
+  if (existing && existing.time && (nowTime - existing.time < 900000) && !(state._forceFreshPlaylists && state._forceFreshPlaylists[pl.id])) {
     if (typeof onDone === 'function') onDone();
     return;
   }
   if ((state.screen && state.screen !== 'playlists') || state.playlistRequest || state._prefetchXhr || !state.auth || !state.auth.token || !state.auth.deviceId || typeof XMLHttpRequest !== 'function') {
     return;
   }
-  var murl = (API_BASE || '') + '/api/ott/m3u?token=' + encodeURIComponent(state.auth.token) + '&deviceId=' + encodeURIComponent(state.auth.deviceId) + '&pid=' + encodeURIComponent(pl.id);
+  var murl = (API_BASE || '') + '/api/ott/m3u?token=' + encodeURIComponent(state.auth.token) + '&deviceId=' + encodeURIComponent(state.auth.deviceId) + '&pid=' + encodeURIComponent(pl.id) + '&_t=' + nowTime;
   var xhr = new XMLHttpRequest();
   state._prefetchXhr = xhr;
   state._prefetchPlId = pl.id;
+  state._prefetchStartedAt = nowTime;
   state._prefetchHandedOff = false;
   var finished = false;
+  var pfTimer = null;
   function completePrefetch(status, text) {
     if (finished || state._prefetchHandedOff) return;
     finished = true;
+    if (pfTimer) { clearTimeout(pfTimer); pfTimer = null; }
+    if (state._prefetchTimeoutTimer === pfTimer) state._prefetchTimeoutTimer = null;
     if (state._prefetchXhr === xhr) {
       state._prefetchXhr = null;
       state._prefetchPlId = null;
+      state._prefetchStartedAt = 0;
     }
     if (status === 200 && text && (!state.screen || state.screen === 'playlists') && (!state.currentPlaylist || state.currentPlaylist.id !== pl.id)) {
       try {
@@ -5473,6 +5496,11 @@ function prefetchPlaylistInBackground(pl, isPrimary, onDone) {
   xhr.onerror = function() {
     completePrefetch(0, null);
   };
+  pfTimer = setTimeout(function() {
+    completePrefetch(0, null);
+    try { xhr.abort(); } catch (ePfTo) {}
+  }, 20000);
+  state._prefetchTimeoutTimer = pfTimer;
   try {
     xhr.send();
   } catch (ePfSend) {
@@ -8523,6 +8551,73 @@ function failMusicPlayback() {
   if (button) button.textContent = '▶';
 }
 
+function refreshRecoveryItemUrl(item, callback) {
+  var pl = state.currentPlaylist;
+  if (!pl || !pl.id || pl.id === '__music' || !state.auth || !state.auth.token || !state.auth.deviceId || typeof XMLHttpRequest !== 'function') {
+    callback(item);
+    return;
+  }
+  var xhr = new XMLHttpRequest();
+  var done = false;
+  var t = setTimeout(function() {
+    if (done) return;
+    done = true;
+    try { xhr.abort(); } catch (eAb) {}
+    callback(item);
+  }, 15000);
+  function finish(updated) {
+    if (done) return;
+    done = true;
+    clearTimeout(t);
+    callback(updated || item);
+  }
+  var freshUrl = (API_BASE || '') + '/api/ott/m3u?token=' + encodeURIComponent(state.auth.token) + '&deviceId=' + encodeURIComponent(state.auth.deviceId) + '&pid=' + encodeURIComponent(pl.id) + '&_cb=' + (new Date()).getTime();
+  xhr.open('GET', freshUrl, true);
+  xhr.onreadystatechange = function() {
+    if (xhr.readyState !== 4) return;
+    if (xhr.status === 200 && xhr.responseText) {
+      try {
+        var parsedChs = aggregateSeriesList(parseM3U(xhr.responseText), pl);
+        var parsedGrps = extractGroupsFromChannels(parsedChs);
+        if (!state._playlistCache) state._playlistCache = {};
+        state._playlistCache[pl.id] = { channels: parsedChs, groups: parsedGrps, time: (new Date()).getTime() };
+        state.channels = parsedChs;
+        state.groups = parsedGrps;
+        var found = null;
+        if (state.currentSeries && item.season && item.episode) {
+          for (var si = 0; si < parsedChs.length; si++) {
+            var sc = parsedChs[si];
+            if (sc && sc.isSeries && (sc.id === state.currentSeries.id || sc.name === state.currentSeries.name) && sc.episodes) {
+              for (var ei = 0; ei < sc.episodes.length; ei++) {
+                if (sc.episodes[ei].season === item.season && sc.episodes[ei].episode === item.episode) {
+                  found = sc.episodes[ei];
+                  break;
+                }
+              }
+              if (found) break;
+            }
+          }
+        } else {
+          for (var ci = 0; ci < parsedChs.length; ci++) {
+            var ch = parsedChs[ci];
+            if (!ch || ch.isSeries) continue;
+            if ((item.id && ch.id === item.id) || (ch.name === item.name && (!item.group || ch.group === item.group))) {
+              found = ch;
+              break;
+            }
+          }
+        }
+        if (found && found.url && found.url !== item.url) {
+          item.url = found.url;
+        }
+      } catch (eRef) {}
+    }
+    finish(item);
+  };
+  xhr.onerror = function() { finish(item); };
+  try { xhr.send(); } catch (eSnd) { finish(item); }
+}
+
 function recoverPlayback() {
   if (state.screen !== 'player' || !state.recoveryItem || state.recoveryTimer) return;
   if (isMusicPlaying() && state.recoveryItem.url.indexOf('/api/ott/music/stream') !== -1) {
@@ -8530,17 +8625,35 @@ function recoverPlayback() {
     return;
   }
   var item = state.recoveryItem;
+  var MAX_RECOVERY_ATTEMPTS = 4;
   state.recoveryAttempts = (state.recoveryAttempts || 0) + 1;
-  var delay = Math.min(30000, 2000 * Math.pow(2, Math.min(state.recoveryAttempts - 1, 4)));
-  showToast(state.recoveryVod ? 'Reconectando para continuar…' : 'Reconectando la señal…');
+  if (state.recoveryAttempts > MAX_RECOVERY_ATTEMPTS) {
+    hideTuning();
+    setBuffering(false);
+    showToast('No se pudo conectar con este contenido. Pulsa Atrás o intenta con otro título.');
+    return;
+  }
+  var attempt = state.recoveryAttempts;
+  var delay = Math.min(12000, 1800 * Math.pow(2, Math.min(attempt - 1, 3)));
+  showToast((state.recoveryVod ? 'Reconectando para continuar' : 'Reconectando la señal') + ' (' + attempt + '/' + MAX_RECOVERY_ATTEMPTS + ')…');
   state.recoveryTimer = setTimeout(function() {
     state.recoveryTimer = null;
     if (state.screen !== 'player' || state.recoveryItem !== item) return;
     var position = state.recoveryVod ? Math.max(0, (state.recoveryPosition || 0) - 2) : 0;
-    item._triedNetcast = false;
-    item._triedHtml5 = false;
-    playItem(item, true);
-    state.recoverySeek = position;
+    function replayNow(targetItem) {
+      if (state.screen !== 'player' || state.recoveryItem !== item) return;
+      targetItem._triedNetcast = false;
+      targetItem._triedHtml5 = false;
+      playItem(targetItem, true);
+      state.recoverySeek = position;
+    }
+    if (attempt === 2 && !item._refreshedPlaylistUrl && state.currentPlaylist && state.currentPlaylist.id !== '__music') {
+      item._refreshedPlaylistUrl = true;
+      showToast('Actualizando enlace del contenido…');
+      refreshRecoveryItemUrl(item, replayNow);
+    } else {
+      replayNow(item);
+    }
   }, delay);
   setBuffering(true);
 }
@@ -9008,6 +9121,7 @@ function playItem(c, recovering) {
   if (!recovering && state.screen === 'playlists') state.playerReturnNavigation = captureCatalogNavigation();
   var resumeToastSec = 0;
   if (!recovering) {
+    c._refreshedPlaylistUrl = false;
     if (state.recoveryTimer) clearTimeout(state.recoveryTimer);
     state.recoveryTimer = null;
     state.recoveryAttempts = 0;
