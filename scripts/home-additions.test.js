@@ -184,4 +184,24 @@ out = dom['content-area'].innerHTML;
 assert.ok(out.includes('<h2>Recién agregado</h2>'), 'New client without history sees Recién agregado directly');
 assert.ok(out.includes('Gladiador II 4K'));
 
+// 3. Adding 15 movies in one playlist preserves all 15 in backend & Home (up to 24), ordered strictly newest-first
+const manyMovies = [];
+for (let m = 1; m <= 15; m++) {
+  manyMovies.push({
+    id: 'm_' + m,
+    name: 'Estreno Numero ' + m,
+    group: 'Estrenos',
+    url: 'https://cdn/movie_' + m + '.mp4',
+    addedAt: new Date(Date.now() - (16 - m) * 60000).toISOString()
+  });
+}
+const manySummary = summarizePlaylistAdditions(manyMovies, 'Cine 2026', Date.now());
+assert.equal(manySummary.recentAdditions.length, 15, 'Backend must keep all 15 newly added movies (cap is 25 per playlist)');
+playlists.push({ id: 'pl_many', name: 'Cine Masivo', recentAdditions: manySummary.recentAdditions });
+const collectedMany = ctx.collectHomeAdditions();
+assert.ok(collectedMany.display.length >= 18, 'Home Recién agregado must display all 18 items (up to 24), not cut off at 8');
+const idx15 = collectedMany.display.findIndex(x => x.title === 'Estreno Numero 15');
+const idx1 = collectedMany.display.findIndex(x => x.title === 'Estreno Numero 1');
+assert.ok(idx15 >= 0 && idx1 > idx15, 'Strict newest-first ordering must put Estreno Numero 15 before Estreno Numero 1');
+
 console.log('Home additions grouping, smart episode badges, folder badges and no-emoji rules verified.');

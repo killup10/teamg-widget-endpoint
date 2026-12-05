@@ -5853,8 +5853,9 @@ function renderHomeOverview(area) {
   dedupeRecentContentInPlace();
   var rowInfo = getHomeRowState();
   var items = rowInfo.activeItems;
+  var maxCards = rowInfo.mode === 'new' ? 24 : 8;
   var cards = '';
-  for (var i = 0; i < items.length && i < 8; i++) {
+  for (var i = 0; i < items.length && i < maxCards; i++) {
     var it = items[i];
     var src = resolveIconUrl(it.logo);
     var label = rowInfo.mode === 'new'
@@ -5938,7 +5939,7 @@ function renderHomeOverview(area) {
     var spBannerEl = $('homeSpecialBanner');
     if (spBannerEl) spBannerEl.onclick = function() { if (typeof loadPlaylistContent === 'function') loadPlaylistContent(specialPl); };
   }
-  for (var j = 0; j < items.length && j < 8; j++) {
+  for (var j = 0; j < items.length && j < maxCards; j++) {
     var cEl = $('recentContent' + j);
     if (cEl) cEl.onclick = (function(idx) { return function() { openHomeCard(idx); }; })(j);
   }
@@ -5953,7 +5954,7 @@ function renderHomeOverview(area) {
   }
   if (btnNext) {
     btnNext.onclick = function() {
-      var maxI = Math.min(8, items.length) - 1;
+      var maxI = Math.min(maxCards, items.length) - 1;
       state.currentFocusArea = 'recent';
       state.recentIdx = Math.min(maxI, Math.max(4, (state.recentIdx || 0) + 4));
       if (typeof updateMainFocus === 'function') updateMainFocus(false);
@@ -6168,16 +6169,9 @@ function collectHomeAdditions() {
   }
 
   all.sort(function(a, b) { return b._addedMs - a._addedMs; });
-  perPlaylist.sort(function(a, b) { return b.topMs - a.topMs; });
 
   var picked = {};
-  for (var b = 0; b < perPlaylist.length && display.length < 8; b++) {
-    var first = perPlaylist[b].items[0];
-    var fKey = first.playlistId + ':' + (first.seriesId || first.url || first.name);
-    picked[fKey] = true;
-    display.push(first);
-  }
-  for (var m = 0; m < all.length && display.length < 8; m++) {
+  for (var m = 0; m < all.length && display.length < 24; m++) {
     var cand = all[m];
     var cKey = cand.playlistId + ':' + (cand.seriesId || cand.url || cand.name);
     if (picked[cKey]) continue;
@@ -6215,8 +6209,10 @@ function hasHomeSwitchVisible() {
 }
 
 function getHomeActiveCardsCount() {
-  var items = getHomeRowState().activeItems || [];
-  return Math.min(8, items.length);
+  var row = getHomeRowState();
+  var items = row.activeItems || [];
+  var cap = row.mode === 'new' ? 24 : 8;
+  return Math.min(cap, items.length);
 }
 
 function getHomeUnreadAdditionsCount(allAdditions) {

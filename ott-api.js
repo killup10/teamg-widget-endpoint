@@ -989,7 +989,7 @@ function summarizePlaylistAdditions(channels, playlistName, nowMs) {
   seriesLatest.sort((a, b) => b._ts - a._ts);
 
   return {
-    recentAdditions: combined.slice(0, 10).map(({ _ts, ...rest }) => rest),
+    recentAdditions: combined.slice(0, 25).map(({ _ts, ...rest }) => rest),
     seriesLatest: seriesLatest.slice(0, 60).map(({ _ts, ...rest }) => rest)
   };
 }
@@ -1190,12 +1190,12 @@ function buildCatalogShowcase(pls, devPls) {
 
   const picked = new Set();
   const out = [];
-  for (let i = 0; i < perPl.length && out.length < 10; i++) {
+  for (let i = 0; i < perPl.length && out.length < 16; i++) {
     const first = perPl[i].items[0];
     picked.add(first);
     out.push(first);
   }
-  for (let j = 0; j < all.length && out.length < 10; j++) {
+  for (let j = 0; j < all.length && out.length < 16; j++) {
     if (picked.has(all[j])) continue;
     picked.add(all[j]);
     out.push(all[j]);
