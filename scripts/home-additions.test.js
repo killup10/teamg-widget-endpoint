@@ -204,4 +204,15 @@ const idx15 = collectedMany.display.findIndex(x => x.title === 'Estreno Numero 1
 const idx1 = collectedMany.display.findIndex(x => x.title === 'Estreno Numero 1');
 assert.ok(idx15 >= 0 && idx1 > idx15, 'Strict newest-first ordering must put Estreno Numero 15 before Estreno Numero 1');
 
+// 4. Verify Home startup performance optimizations: lazy data-src past card 6, instant feed cache & deferred prefetch
+const manyWithLogos = manyMovies.map(m => ({ ...m, logo: 'https://img/' + m.id + '.jpg' }));
+playlists[playlists.length - 1].recentAdditions = manyWithLogos;
+mockState.homeRowMode = 'new';
+ctx.renderHomeOverview(dom['content-area']);
+const lazyOut = dom['content-area'].innerHTML;
+assert.ok(lazyOut.includes('id="recentContent0"') && lazyOut.includes('<img src="'), 'First 6 visible Home cards must load images immediately');
+assert.ok(lazyOut.includes('<img data-src="'), 'Off-screen Home cards (index >= 6) must lazy-load via data-src on scroll');
+assert.ok(html.includes('function saveFeedCacheSnapshot(') && html.includes('function loadFeedCacheSnapshot('), 'Must support instant Home boot from localStorage snapshot');
+assert.ok(html.includes('state._prefetchTimer = setTimeout(runNext, 2500);'), 'Must defer background M3U prefetch on boot');
+
 console.log('Home additions grouping, smart episode badges, folder badges and no-emoji rules verified.');

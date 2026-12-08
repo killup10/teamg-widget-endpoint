@@ -779,6 +779,23 @@ const isAutoAllPlansPlaylist = (p) => Boolean(p && !playlistExpired(p) && (p.all
 const RECENT_ADDITIONS_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
 const SERIES_LATEST_WINDOW_MS = 30 * 24 * 60 * 60 * 1000;
 const PLAYLIST_METADATA_PROJECTION = { _id: 1, name: 1, epgUrl: 1, color: 1, badge: 1, expiresAt: 1, allPlans: 1, seriesCovers: 1, recentAdditions: 1, seriesLatest: 1 };
+let playlistsMetaCache = { ts: 0, rows: null, mode: '' };
+const PLAYLISTS_META_CACHE_TTL_MS = 30 * 1000;
+function invalidatePlaylistsMetadataCache() {
+  playlistsMetaCache = { ts: 0, rows: null, mode: '' };
+}
+async function getCachedPlaylistsMetadata(cols) {
+  const mode = (cols && cols.mode) || '';
+  const now = Date.now();
+  if (mode === 'mongo' && playlistsMetaCache.rows && playlistsMetaCache.mode === mode && (now - playlistsMetaCache.ts) < PLAYLISTS_META_CACHE_TTL_MS) {
+    return playlistsMetaCache.rows;
+  }
+  const rows = await cols.playlists.find({}, PLAYLIST_METADATA_PROJECTION);
+  if (mode === 'mongo') {
+    playlistsMetaCache = { ts: now, rows, mode };
+  }
+  return rows;
+}
 
 function summaryStrHash(str) {
   let hash = 0;
@@ -1532,19 +1549,37 @@ async function handle(req, res, pathname, query, body) {
         }
         await a.cols.devices.updateOne({ _id: a.dev._id }, { $set: syncSet });
       } else {
-        await a.cols.devices.updateOne({ _id: a.dev._id }, { $set: { lastSeen: store.nowIso() } });
+        Promise.resolve(a.cols.devices.updateOne({ _id: a.dev._id }, { $set: { lastSeen: store.nowIso() } })).catch(() => {});
       }
     } else {
-      await a.cols.devices.updateOne({ _id: a.dev._id }, { $set: { lastSeen: store.nowIso() } });
+      Promise.resolve(a.cols.devices.updateOne({ _id: a.dev._id }, { $set: { lastSeen: store.nowIso() } })).catch(() => {});
     }
-    const pls = await a.cols.playlists.find({}, PLAYLIST_METADATA_PROJECTION);
+    const [pls, subscription] = await Promise.all([
+      getCachedPlaylistsMetadata(a.cols),
+      deviceSubscription(a.cols, a.dev, a.user)
+    ]);
     const mine = buildAssignedPlaylists(pls, devPls);
     const showcaseAdditions = buildCatalogShowcase(pls, devPls);
-    const resp = { ok: true, playlists: mine, showcaseAdditions, paymentDueDate: a.dev.paymentDueDate || '', subscription: await deviceSubscription(a.cols, a.dev, a.user),
+    const resp = { ok: true, playlists: mine, showcaseAdditions, paymentDueDate: a.dev.paymentDueDate || '', subscription,
       serverDate: require('./payment-ledger').limaDate() };
     if (a.reassignedToken) {
       resp.token = a.reassignedToken;
       resp.userLogin = a.reassignedLogin || '';
+    }
+    const encoding = (req.headers && req.headers['accept-encoding']) || '';
+    const bodyStr = JSON.stringify(resp);
+    if (/\bgzip\b/i.test(encoding) && !/gzip\s*;\s*q=0(?:\.0*)?(?:\s*[,;]|\s*$)/i.test(encoding) && bodyStr.length > 1024) {
+      try {
+        const gz = await new Promise((resolve, reject) => require('node:zlib').gzip(bodyStr, (err, data) => err ? reject(err) : resolve(data)));
+        res.writeHead(200, {
+          'Content-Type': 'application/json; charset=utf-8',
+          'Content-Encoding': 'gzip',
+          'Vary': 'Accept-Encoding',
+          'Cache-Control': 'no-cache, no-store, must-revalidate',
+          'Access-Control-Allow-Origin': '*'
+        });
+        return res.end(gz);
+      } catch (eGz) {}
     }
     return json(res, 200, resp);
   }
@@ -1998,11 +2033,13 @@ function fetchWithRedirects(targetUrl, options, maxRedirects, callback) {
         if (body.expiresAt !== undefined || body.expires !== undefined) upd.expiresAt = expiresAt;
         if (body.allPlans !== undefined) upd.allPlans = Boolean(body.allPlans);
         await cols.playlists.updateOne({ _id: prev._id }, { $set: upd });
+        invalidatePlaylistsMetadataCache();
         return json(res, 200, { ok: true, id: String(prev._id), name: upd.name || prev.name });
       }
       if (!body.name || !body.url) return json(res, 400, { ok: false, error: 'name+url' });
       const p = { _id: store.uid(), name: String(body.name).trim().slice(0, 80), url: String(body.url), epgUrl: String(body.epgUrl || ''), color, badge, expiresAt, allPlans: Boolean(body.allPlans || isNav), created: store.nowIso() };
       await cols.playlists.insertOne(p);
+      invalidatePlaylistsMetadataCache();
       return json(res, 200, { ok: true, id: p._id });
     }
     if (sub === 'playlist/halloween' && req.method === 'POST') {
@@ -2039,6 +2076,7 @@ function fetchWithRedirects(targetUrl, options, maxRedirects, callback) {
     }
     if (sub === 'playlist' && req.method === 'DELETE') {
       await cols.playlists.deleteOne({ _id: String(query.id || '') });
+      invalidatePlaylistsMetadataCache();
       return json(res, 200, { ok: true });
     }
     if (sub === 'assign' && req.method === 'POST') {
@@ -2317,6 +2355,8 @@ function fetchWithRedirects(targetUrl, options, maxRedirects, callback) {
         recentAdditions: syncSummary.recentAdditions, seriesLatest: syncSummary.seriesLatest,
         updatedAt: store.nowIso()
       } });
+      invalidatePlaylistsMetadataCache();
+      invalidateCatalogHostIndex();
       const parsed = parseM3uText(text);
       return json(res, 200, { ok: true, channels: parsed.channels, groups: parsed.groups, added: merged.added, updated: merged.updated });
     }
@@ -2366,6 +2406,8 @@ function fetchWithRedirects(targetUrl, options, maxRedirects, callback) {
         recentAdditions: saveSummary.recentAdditions, seriesLatest: saveSummary.seriesLatest,
         updatedAt: store.nowIso()
       } });
+      invalidatePlaylistsMetadataCache();
+      invalidateCatalogHostIndex();
       return json(res, 200, { ok: true, count: body.channels.length });
     }
 
