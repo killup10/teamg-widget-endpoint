@@ -477,6 +477,33 @@ function formatDateDMY(isoDate) {
   return p[2] + "/" + p[1] + "/" + p[0];
 }
 
+function formatLimaDateTime(isoVal) {
+  if (!isoVal || typeof isoVal !== "string") return "";
+  if (isValidIsoDate(isoVal)) return formatDateDMY(isoVal);
+  var ms = Date.parse(isoVal);
+  if (isNaN(ms)) return isoVal;
+  var limaIso = new Date(ms - 5 * 3600000).toISOString();
+  return formatDateDMY(limaIso.slice(0, 10)) + " " + limaIso.slice(11, 16);
+}
+
+function formatDeviceActivatedDate(d) {
+  var raw = (d && (d.activatedAt || d.created)) || "";
+  if (!raw || typeof raw !== "string") return "-";
+  if (isValidIsoDate(raw)) return formatDateDMY(raw);
+  var ms = Date.parse(raw);
+  if (isNaN(ms)) return raw;
+  var limaIso = new Date(ms - 5 * 3600000).toISOString();
+  return formatDateDMY(limaIso.slice(0, 10));
+}
+
+function buildDeviceActivatedTitle(d) {
+  var parts = [];
+  var rawAct = (d && (d.activatedAt || d.created)) || "";
+  if (rawAct) parts.push("Activado: " + formatLimaDateTime(rawAct));
+  if (d && d.lastSeen) parts.push("Última conexión: " + formatLimaDateTime(d.lastSeen));
+  return parts.join(" · ");
+}
+
 function getDeviceEffectiveDueDate(d, userObjMap) {
   var dates = [];
   if (d && isValidIsoDate(d.paymentDueDate)) dates.push(d.paymentDueDate);
@@ -678,7 +705,10 @@ function render() {
     DATA.devices.forEach(function(d) {
       var expItem = expiringByDevId[d.id];
       var expBadgeHtml = expItem ? (" <span class='exp-badge " + expItem.status.kind + "'>🔔 " + esc(expItem.status.label) + " (" + esc(formatDateDMY(expItem.dueDate)) + ")</span>") : "";
-      h += "<div class='dev' data-dev-card='" + esc(d.id) + "'><b>" + esc(d.note || d.name) + "</b>" + expBadgeHtml + " <span class='small'>TV: " + esc(d.name) + " · fake-user: " + esc(un[d.userId] || d.userId) + " · " + esc(d.platform || "") + " · visto: " + esc(d.lastSeen || "-") + "</span> <button class='danger' data-dd='" + esc(d.id) + "'>Borrar</button><br/>";
+      var actDateLabel = formatDeviceActivatedDate(d);
+      var actTitle = buildDeviceActivatedTitle(d);
+      var actSpan = "<span" + (actTitle ? " title='" + esc(actTitle) + "'" : "") + ">fecha activado: " + esc(actDateLabel) + "</span>";
+      h += "<div class='dev' data-dev-card='" + esc(d.id) + "'><b>" + esc(d.note || d.name) + "</b>" + expBadgeHtml + " <span class='small'>TV: " + esc(d.name) + " · fake-user: " + esc(un[d.userId] || d.userId) + " · " + esc(d.platform || "") + " · " + actSpan + "</span> <button class='danger' data-dd='" + esc(d.id) + "'>Borrar</button><br/>";
       h += "<span class='small'>Nombre/nota:</span> <input data-note='" + esc(d.id) + "' value='" + esc(d.note || "") + "' placeholder='Ej. TV Sala' style='width:320px'/>";
       h += "<label class='small'>Fecha de vencimiento: <input type='date' min='0001-01-01' max='9999-12-31' data-due='" + esc(d.id) + "' value='" + esc(d.paymentDueDate || "") + "'/></label> <span class='small'>Opcional · para recordatorios, sin bloqueo automático.</span><br/>";
       h += "<button class='act green' data-payment='" + esc(d.id) + "'>Registrar pago</button><br/>";

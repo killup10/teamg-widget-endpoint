@@ -84,6 +84,15 @@ function load(){
   });
 }
 function refresh(){api("/api/ott/admin/overview").then(render).catch(function(e){alert(e.message);});}
+function fmtActDate(d){
+  var raw=(d&&(d.activatedAt||d.created))||"";
+  if(!raw||typeof raw!=="string")return "-";
+  if(/^\d{4}-\d{2}-\d{2}$/.test(raw)){var p=raw.split("-");return p[2]+"/"+p[1]+"/"+p[0];}
+  var ms=Date.parse(raw);
+  if(isNaN(ms))return raw;
+  var p2=new Date(ms-5*3600000).toISOString().slice(0,10).split("-");
+  return p2[2]+"/"+p2[1]+"/"+p2[0];
+}
 function render(o){
   var tU="<tr><th>Usuario</th><th>Creado</th><th></th></tr>";
   o.users.forEach(function(u){tU+="<tr><td>"+esc(u.login)+"</td><td class='small'>"+esc(u.created||"")+"</td><td><button class='red' data-du='"+esc(u.id)+"'>Borrar</button></td></tr>";});
@@ -100,7 +109,7 @@ function render(o){
   var h="";
   o.devices.forEach(function(d){
     h+="<div style='border:1px solid #2a3340;border-radius:6px;padding:10px;margin:8px 0'>";
-    h+="<b>"+esc(d.name)+"</b> <span class='small'>"+esc(d.id)+" · usuario: "+esc(un[d.userId]||d.userId)+" · "+esc(d.platform||"")+" · visto: "+esc(d.lastSeen||"-")+"</span> ";
+    h+="<b>"+esc(d.name)+"</b> <span class='small'>"+esc(d.id)+" · usuario: "+esc(un[d.userId]||d.userId)+" · "+esc(d.platform||"")+" · fecha activado: "+esc(fmtActDate(d))+"</span> ";
     h+="<button class='red' data-dd='"+esc(d.id)+"'>Borrar</button><br/>";
     o.playlists.forEach(function(p){
       var on=(d.playlists||[]).indexOf(p.id)>-1;

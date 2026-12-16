@@ -1491,15 +1491,18 @@ async function handle(req, res, pathname, query, body) {
     }
 
     if (prev) {
-      const updSet = { name, platform, lastSeen: store.nowIso() };
+      const nowIso = store.nowIso();
+      const updSet = { name, platform, lastSeen: nowIso };
       if ((!prev.playlists || prev.playlists.length === 0) && inheritedPlaylists.length > 0) {
         updSet.playlists = inheritedPlaylists;
+        if (!prev.activatedAt) updSet.activatedAt = nowIso;
       }
       if (!prev.paymentDueDate && inheritedDueDate) {
         updSet.paymentDueDate = inheritedDueDate;
       }
       await cols.devices.updateOne({ _id: prev._id }, { $set: updSet });
     } else {
+      const nowIso = store.nowIso();
       await cols.devices.insertOne({
         _id: devId,
         userId: uid,
@@ -1507,8 +1510,9 @@ async function handle(req, res, pathname, query, body) {
         platform,
         playlists: inheritedPlaylists,
         ...(inheritedDueDate ? { paymentDueDate: inheritedDueDate } : {}),
-        created: store.nowIso(),
-        lastSeen: store.nowIso()
+        ...(inheritedPlaylists.length > 0 ? { activatedAt: nowIso } : {}),
+        created: nowIso,
+        lastSeen: nowIso
       });
     }
 
@@ -1542,7 +1546,12 @@ async function handle(req, res, pathname, query, body) {
       if (sibling) {
         devPls = sibling.playlists.map(String);
         a.dev.playlists = devPls;
-        const syncSet = { playlists: devPls, lastSeen: store.nowIso() };
+        const nowIso = store.nowIso();
+        const syncSet = { playlists: devPls, lastSeen: nowIso };
+        if (!a.dev.activatedAt) {
+          syncSet.activatedAt = a.dev.created || nowIso;
+          a.dev.activatedAt = syncSet.activatedAt;
+        }
         if (!a.dev.paymentDueDate && sibling.paymentDueDate) {
           a.dev.paymentDueDate = sibling.paymentDueDate;
           syncSet.paymentDueDate = sibling.paymentDueDate;
@@ -1927,19 +1936,40 @@ function fetchWithRedirects(targetUrl, options, maxRedirects, callback) {
           readTimings.push(name + ';dur=' + (Date.now() - started));
           return rows;
         }
-        const [users, devices, playlists] = await Promise.all([
+        const [users, devices, playlists, codes] = await Promise.all([
           readOverview('users', cols.users, { _id: 1, role: 1, login: 1, active: 1, expires: 1, created: 1 }),
-          readOverview('devices', cols.devices, { _id: 1, userId: 1, name: 1, note: 1, paymentDueDate: 1, platform: 1, playlists: 1, lastSeen: 1 }),
+          readOverview('devices', cols.devices, { _id: 1, userId: 1, name: 1, note: 1, paymentDueDate: 1, platform: 1, playlists: 1, created: 1, activatedAt: 1, lastSeen: 1 }),
           readOverview('playlists', cols.playlists, { _id: 1, name: 1, url: 1, epgUrl: 1, color: 1, badge: 1, expiresAt: 1, allPlans: 1 }),
+          cols.codes ? readOverview('codes', cols.codes, { _id: 1, deviceId: 1, userId: 1, activated: 1, activatedAt: 1 }) : Promise.resolve([]),
         ]);
         const userList = Array.isArray(users) ? users : [];
         const deviceList = Array.isArray(devices) ? devices : [];
         const playlistList = Array.isArray(playlists) ? playlists : [];
+        const codeList = Array.isArray(codes) ? codes : [];
+        const codeActivatedByOwner = new Map();
+        const codeActivatedByDev = new Map();
+        for (const c of codeList) {
+          if (!c || !c.activated || !c.activatedAt || !c.deviceId) continue;
+          const actStr = String(c.activatedAt);
+          const devKey = String(c.deviceId);
+          const prevDevAct = codeActivatedByDev.get(devKey);
+          if (!prevDevAct || actStr > prevDevAct) codeActivatedByDev.set(devKey, actStr);
+          if (c.userId) {
+            const ownerKey = devKey + '|' + String(c.userId);
+            const prevOwnerAct = codeActivatedByOwner.get(ownerKey);
+            if (!prevOwnerAct || actStr > prevOwnerAct) codeActivatedByOwner.set(ownerKey, actStr);
+          }
+        }
         if (res.setHeader) res.setHeader('Server-Timing', 'auth;dur=' + (readStarted - requestStarted) + ', db;dur=' + (Date.now() - readStarted) + ', ' + readTimings.join(', '));
         return json(res, 200, {
           ok: true, mode: cols.mode, serverDate: require('./payment-ledger').limaDate(),
           users: userList.filter((u) => u && u.role !== 'admin').map((u) => ({ id: u._id, login: u.login, active: u.active !== false, expires: u.expires || '', created: u.created })),
-          devices: deviceList.filter(Boolean).map((d) => ({ id: d._id, userId: d.userId, name: d.name, note: d.note || '', paymentDueDate: d.paymentDueDate || '', platform: d.platform, playlists: d.playlists || [], lastSeen: d.lastSeen })),
+          devices: deviceList.filter(Boolean).map((d) => {
+            const devKey = String(d._id);
+            const ownerKey = devKey + '|' + String(d.userId || '');
+            const activatedAt = d.activatedAt || codeActivatedByOwner.get(ownerKey) || (!d.created ? codeActivatedByDev.get(devKey) : '') || d.created || '';
+            return { id: d._id, userId: d.userId, name: d.name, note: d.note || '', paymentDueDate: d.paymentDueDate || '', platform: d.platform, playlists: d.playlists || [], created: d.created || '', activatedAt, lastSeen: d.lastSeen };
+          }),
           playlists: playlistList.filter(Boolean).map((p) => {
             const isHw = isHalloween(p);
             const isNav = isNavidad(p);
@@ -2089,7 +2119,11 @@ function fetchWithRedirects(targetUrl, options, maxRedirects, callback) {
         available.add('__music');
         if (ids.some((id) => !available.has(id))) return json(res, 404, { ok: false, error: 'Lista no encontrada' });
       }
-      await cols.devices.updateOne({ _id: dev._id }, { $set: { playlists: ids } });
+      const assignSet = { playlists: ids };
+      if (ids.length > 0 && !dev.activatedAt && (!Array.isArray(dev.playlists) || dev.playlists.length === 0)) {
+        assignSet.activatedAt = store.nowIso();
+      }
+      await cols.devices.updateOne({ _id: dev._id }, { $set: assignSet });
       return json(res, 200, { ok: true });
     }
     if (sub === 'device' && req.method === 'DELETE') {
@@ -2160,6 +2194,7 @@ function fetchWithRedirects(targetUrl, options, maxRedirects, callback) {
       const devName = record.deviceName || (prevDev ? prevDev.name : 'Smart TV');
       const platform = record.platform || (prevDev ? prevDev.platform : '');
 
+      const nowIso = store.nowIso();
       if (prevDev) {
         const setFields = {
           userId: user._id,
@@ -2167,7 +2202,8 @@ function fetchWithRedirects(targetUrl, options, maxRedirects, callback) {
           platform: platform,
           note: note,
           playlists: playlistIds,
-          lastSeen: store.nowIso()
+          activatedAt: nowIso,
+          lastSeen: nowIso
         };
         if (prevDev.userId && String(prevDev.userId) !== String(user._id)) {
           setFields.reassignedFrom = String(prevDev.userId);
@@ -2183,8 +2219,9 @@ function fetchWithRedirects(targetUrl, options, maxRedirects, callback) {
           platform: platform,
           note: note,
           playlists: playlistIds,
-          created: store.nowIso(),
-          lastSeen: store.nowIso()
+          created: nowIso,
+          activatedAt: nowIso,
+          lastSeen: nowIso
         });
       }
 
@@ -2195,7 +2232,7 @@ function fetchWithRedirects(targetUrl, options, maxRedirects, callback) {
       await cols.codes.updateOne({ _id: record._id }, {
         $set: {
           activated: true,
-          activatedAt: store.nowIso(),
+          activatedAt: nowIso,
           userId: user._id,
           token: devToken,
           user: { id: user._id, login: user.login },
