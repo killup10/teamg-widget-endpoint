@@ -603,6 +603,28 @@ async function resolveSeriesTmdb(cfg, seriesTitleQuery) {
   };
 }
 
+async function translateEnglishToSpanish(text) {
+  const src = String(text || '').trim();
+  if (!src) return '';
+  try {
+    const u = 'https://translate.googleapis.com/translate_a/single?' + new URLSearchParams({
+      client: 'gtx',
+      sl: 'en',
+      tl: 'es',
+      dt: 't',
+      q: src
+    }).toString();
+    const res = await fetchWithTimeout(u, { headers: { 'User-Agent': 'TeamG-AutoSync/1.0' } }, 6000);
+    if (!res.ok) return src;
+    const data = await res.json().catch(() => null);
+    if (Array.isArray(data && data[0])) {
+      const translated = data[0].map(part => (part && part[0]) || '').join('').trim();
+      if (translated) return translated;
+    }
+  } catch (_) {}
+  return src;
+}
+
 async function getTmdbEpisodeSpanishName(cfg, tmdbId, season, episode) {
   if (!cfg.tmdbToken || !tmdbId || !season || !episode) return '';
   const genericRe = /^(?:episodio|episode|cap[ií]tulo|ep\.?)\s*\d+$/i;
@@ -610,7 +632,7 @@ async function getTmdbEpisodeSpanishName(cfg, tmdbId, season, episode) {
     const ep = await tmdbGet(cfg, `/tv/${tmdbId}/season/${season}/episode/${episode}`, { language: lang });
     const name = ep && ep.name ? String(ep.name).trim() : '';
     if (name && !genericRe.test(name) && isLatinTitle(name)) {
-      return name;
+      return lang === 'en-US' ? await translateEnglishToSpanish(name) : name;
     }
   }
   return '';
@@ -1476,5 +1498,6 @@ module.exports = {
   normalizeDropboxDirectUrl,
   renderHorizontalCardBuffer,
   isLatinTitle,
-  pickBestMovieCandidate
+  pickBestMovieCandidate,
+  translateEnglishToSpanish
 };
