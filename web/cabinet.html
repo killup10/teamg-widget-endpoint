@@ -181,6 +181,15 @@ html[data-theme="dark"],html[data-theme="dark"] body{background:#101713;color:#e
 [data-theme="dark"] .exp-badge.overdue{background:#451a1a;color:#fca5a5;border-color:#7f1d1d}
 [data-theme="dark"] .exp-badge.today{background:#432010;color:#fdba74;border-color:#7c2d12}
 [data-theme="dark"] .exp-badge.soon{background:#3f3012;color:#fde68a;border-color:#78350f}
+.dbx-pending-banner{background:#fffbeb;border:1px solid #fcd34d;border-left:5px solid #d97706;border-radius:8px;padding:14px 18px;margin-bottom:18px;box-shadow:0 2px 8px rgba(217,119,6,0.08)}
+.dbx-pending-title{font-size:15px;font-weight:bold;color:#92400e;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.dbx-pending-card{margin-top:10px;padding:12px;background:#fff;border:1px solid #fde68a;border-radius:6px;display:flex;flex-direction:column;gap:8px}
+.dbx-pending-grid{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.dbx-pending-grid input,.dbx-pending-grid select{padding:7px 9px;border:1px solid #ccc;border-radius:4px;font-size:13px}
+[data-theme="dark"] .dbx-pending-banner{background:#262012;border-color:#78350f;border-left-color:#f59e0b}
+[data-theme="dark"] .dbx-pending-title{color:#fde68a}
+[data-theme="dark"] .dbx-pending-card{background:#1f2922;border-color:#6b5320;color:#e5ede8}
+[data-theme="dark"] .dbx-pending-grid input,[data-theme="dark"] .dbx-pending-grid select{background:#162019;color:#e5ede8;border-color:#3b5143}
 button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid #22c55e;outline-offset:3px}
 @media(max-width:700px){nav.top{padding:12px 16px;gap:12px;flex-wrap:wrap}.tabs{order:4;width:100%;margin-left:0}.theme-toggle{margin-left:auto}}
 </style>
@@ -212,6 +221,7 @@ button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid 
 </script>
 
 <div class="wrap" id="expiryAlertWrap" style="display:none;margin-bottom:0;padding-bottom:0;"></div>
+<div class="wrap" id="dropboxPendingWrap" style="display:none;margin-bottom:0;padding-bottom:0;"></div>
 <div class="wrap" id="app"><p>Cargando...</p></div>
 
 <!-- Modal Crear Fake-User -->
@@ -426,6 +436,23 @@ function findByDataAttr(root, attr, val) {
   return out;
 }
 
+var AUTOSYNC = null;
+var AUTOSYNC_BUSY = false;
+var AUTOSYNC_COLLAPSED = false;
+
+function loadAutoSyncStatus(silent) {
+  return api("/api/ott/admin/autosync/status").then(function(st) {
+    if (st && st.ok) {
+      AUTOSYNC = st;
+      renderDropboxPendingBanner();
+      if (TAB === "Home" && DATA) render();
+    }
+    return st;
+  }).catch(function(err) {
+    if (!silent) console.warn("[AutoSync] status warning:", err && err.message);
+  });
+}
+
 function refresh() {
   var a = document.getElementById("app");
   api("/api/ott/admin/overview").then(function(o) {
@@ -433,6 +460,7 @@ function refresh() {
     var renderStarted = Date.now();
     render();
     console.log("[Cabinet] render", Date.now() - renderStarted, "ms");
+    loadAutoSyncStatus(true);
   }).catch(function(err) {
     console.error("Error al cargar datos:", err);
     if (a) {
@@ -455,7 +483,8 @@ function relogin() {
 // Mantener activo el servidor en la nube mientras el panel esté abierto en una pestaña
 setInterval(function() {
   try { fetch('/ping').catch(function() {}); } catch (e) {}
-}, 3 * 60 * 1000);
+  try { if (DATA) loadAutoSyncStatus(true); } catch (e2) {}
+}, 60 * 1000);
 
 var TABS = ["Home", "Activar TV", "Playlists", "Devices", "Dinero", "Cabinet", "Fake-users", "Logout"];
 var EXPIRY_ALERT_COLLAPSED = false;
@@ -643,11 +672,239 @@ function renderExpiryNotification(expiringList) {
   }
 }
 
+function getSeriesPlaylistsForDropdown() {
+  if (!DATA || !Array.isArray(DATA.playlists)) return [];
+  return DATA.playlists.filter(function(p) {
+    return p && !p.expired && !/^(?:teamg\s+(?:gplay|premium|sports)|cine\s)/i.test(p.name || "");
+  });
+}
+
+function renderDropboxPendingBanner() {
+  var wrap = document.getElementById("dropboxPendingWrap");
+  if (!wrap) return;
+  var pending = (AUTOSYNC && Array.isArray(AUTOSYNC.pendingSeries)) ? AUTOSYNC.pendingSeries : [];
+  if (!pending.length) {
+    wrap.style.display = "none";
+    wrap.innerHTML = "";
+    return;
+  }
+  var pls = getSeriesPlaylistsForDropdown();
+  var h = "<div class='dbx-pending-banner'>" +
+    "<div class='dbx-pending-title'>" +
+      "<span>🔔 ⏸️ Series nuevas en Dropbox en espera (" + pending.length + ") — asigna su casa de estudio para subir sus capítulos</span>" +
+      "<button type='button' class='plain' id='btnToggleDbxPending' style='font-size:12px;padding:4px 10px;'>" + (AUTOSYNC_COLLAPSED ? "Mostrar ▼" : "Ocultar ▲") + "</button>" +
+    "</div>";
+
+  if (!AUTOSYNC_COLLAPSED) {
+    h += "<div class='small' style='margin-top:4px;'>Se usa una sola carátula por título de serie (nunca por episodio). Puedes elegir la playlist aquí con 1 clic o crear primero el grupo manualmente dentro de su Playlist.</div>";
+    pending.forEach(function(item) {
+      var opts = "<option value=''>-- Elegir casa de estudio / Playlist --</option>";
+      pls.forEach(function(pl) {
+        var sel = (String(pl.id) === String(item.suggestedPlaylistId)) ? " selected" : "";
+        opts += "<option value='" + esc(pl.id) + "'" + sel + ">" + esc(pl.name) + "</option>";
+      });
+      var netHint = item.suggestedNetwork ? (" <span class='exp-badge soon'>TMDB: " + esc(item.suggestedNetwork) + "</span>") : "";
+      var preview = (item.episodePreview || []).join(", ");
+      h += "<div class='dbx-pending-card' data-pkey='" + esc(item.key) + "'>" +
+        "<div style='display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;'>" +
+          "<div><b>📁 " + esc(item.sourceRoot + " / " + item.folderName) + "</b> · <b>" + item.episodeCount + " archivo(s)</b> <span class='small'>(" + esc(preview) + ")</span>" + netHint + "</div>" +
+          "<div><button type='button' class='plain' data-dbx-ignore='" + esc(item.key) + "' style='font-size:12px;padding:4px 8px;' title='Ignorar esta carpeta'>Omitir carpeta</button></div>" +
+        "</div>" +
+        "<div class='dbx-pending-grid'>" +
+          "<input type='text' data-dbx-title='" + esc(item.key) + "' value='" + esc(item.suggestedTitle || item.folderName) + "' placeholder='Título oficial de la serie' style='min-width:220px;flex:1;' />" +
+          "<select data-dbx-pl='" + esc(item.key) + "' style='min-width:210px;'>" + opts + "</select>" +
+          "<input type='url' data-dbx-cover='" + esc(item.key) + "' placeholder='Carátula 16:9 URL (opcional, vacío = TMDB)' style='min-width:210px;flex:1;' />" +
+          "<input type='url' data-dbx-poster='" + esc(item.key) + "' placeholder='Póster 2:3 URL (opcional, vacío = TMDB)' style='min-width:210px;flex:1;' />" +
+          "<button type='button' class='act green' data-dbx-assign='" + esc(item.key) + "' style='margin:0;'>✅ Asignar y subir (" + item.episodeCount + ")</button>" +
+        "</div>" +
+      "</div>";
+    });
+  }
+  h += "</div>";
+  wrap.innerHTML = h;
+  wrap.style.display = "block";
+
+  var tog = document.getElementById("btnToggleDbxPending");
+  if (tog) {
+    tog.onclick = function() {
+      AUTOSYNC_COLLAPSED = !AUTOSYNC_COLLAPSED;
+      renderDropboxPendingBanner();
+    };
+  }
+
+  var assignBtns = wrap.querySelectorAll("[data-dbx-assign]");
+  for (var i = 0; i < assignBtns.length; i++) {
+    assignBtns[i].onclick = function() {
+      var btn = this;
+      var k = btn.getAttribute("data-dbx-assign");
+      var titleEl = wrap.querySelector("[data-dbx-title='" + k + "']");
+      var plEl = wrap.querySelector("[data-dbx-pl='" + k + "']");
+      var covEl = wrap.querySelector("[data-dbx-cover='" + k + "']");
+      var posEl = wrap.querySelector("[data-dbx-poster='" + k + "']");
+      var plId = plEl ? plEl.value : "";
+      var grp = titleEl ? titleEl.value.trim() : "";
+      if (!plId) { alert("Selecciona a qué Playlist / Casa de estudio pertenece esta serie."); return; }
+      if (!grp) { alert("Ingresa el título de la serie."); return; }
+      btn.disabled = true;
+      btn.textContent = "⏳ Creando links y subiendo...";
+      api("/api/ott/admin/autosync/assign", "POST", {
+        pendingKey: k,
+        playlistId: plId,
+        groupName: grp,
+        coverUrl: covEl ? covEl.value.trim() : "",
+        posterUrl: posEl ? posEl.value.trim() : "",
+        useTmdbCover: true
+      }).then(function(res) {
+        AUTOSYNC = res;
+        renderDropboxPendingBanner();
+        refresh();
+        var r = res && res.assignResult;
+        if (r) alert("✓ Serie «" + r.groupName + "» publicada en «" + r.playlistName + "» (" + r.added + " capítulos subidos).");
+      }).catch(function(err) {
+        alert("Error al asignar serie: " + err.message);
+        btn.disabled = false;
+        btn.textContent = "✅ Asignar y subir";
+      });
+    };
+  }
+
+  var ignBtns = wrap.querySelectorAll("[data-dbx-ignore]");
+  for (var m = 0; m < ignBtns.length; m++) {
+    ignBtns[m].onclick = function() {
+      var k = this.getAttribute("data-dbx-ignore");
+      if (!confirm("¿Omitir esta carpeta de la cola de espera?")) return;
+      var forever = confirm("¿Quieres ignorar permanentemente futuros archivos en esa misma carpeta? (Aceptar = Ignorar siempre, Cancelar = Solo limpiar los actuales)");
+      api("/api/ott/admin/autosync/dismiss", "POST", { pendingKey: k, ignoreForever: forever }).then(function(res) {
+        AUTOSYNC = res;
+        renderDropboxPendingBanner();
+        if (TAB === "Home") render();
+      }).catch(function(err) { alert(err.message); });
+    };
+  }
+}
+
+function renderAutoSyncHomeSection() {
+  if (!AUTOSYNC) {
+    return "<div class='card'><h2>🔄 Vigilante Automático Dropbox → Cloudflare → Catálogo</h2><p class='small'>Cargando estado de sincronización...</p></div>";
+  }
+  var statusDot = !AUTOSYNC.configured
+    ? "<span class='exp-badge overdue'>⚠️ Falta configurar credenciales</span>"
+    : (AUTOSYNC.enabled ? "<span class='exp-badge' style='background:#dcfce7;color:#166534;border:1px solid #86efac;'>🟢 Activo cada 90 seg</span>" : "<span class='exp-badge soon'>⏸ Pausado</span>");
+  var permBadge = AUTOSYNC.dropboxPermanent
+    ? "<span class='exp-badge' style='background:#dcfce7;color:#166534;border:1px solid #86efac;'>🔒 Dropbox permanente</span>"
+    : "<span class='exp-badge today'>⏳ Token Dropbox temporal (4h)</span>";
+  var lastStr = AUTOSYNC.lastSyncAt ? ("Última revisión: <b>" + esc(formatLimaDateTime(AUTOSYNC.lastSyncAt)) + "</b>") : "Aún sin revisión inicial";
+  var errHtml = AUTOSYNC.lastError ? ("<p style='color:#dc2626;font-size:13px;margin:8px 0;'>⚠️ Último aviso: " + esc(AUTOSYNC.lastError) + "</p>") : "";
+
+  var permActionHtml = (!AUTOSYNC.dropboxPermanent && AUTOSYNC.hasDropboxAppKey)
+    ? "<div style='margin:10px 0;padding:10px 12px;background:#fffbeb;border:1px solid #fcd34d;border-radius:6px;font-size:13px;'>" +
+        "🔑 <b>Activa conexión permanente de Dropbox (1 sola vez):</b> " +
+        "<button type='button' class='plain' id='btnOpenDbxOAuth' style='padding:4px 10px;font-size:12.5px;'>1. Abrir permiso Dropbox</button> " +
+        "<input type='text' id='inpDbxOAuthCode' placeholder='2. Pega aquí el código de Dropbox' style='padding:5px 8px;width:230px;font-size:12.5px;' /> " +
+        "<button type='button' class='act green' id='btnSaveDbxOAuthCode' style='margin:0;padding:5px 12px;font-size:12.5px;'>3. Guardar permanente</button>" +
+      "</div>"
+    : "";
+
+  var hist = Array.isArray(AUTOSYNC.recentHistory) ? AUTOSYNC.recentHistory : [];
+  var histHtml = "";
+  if (hist.length > 0) {
+    histHtml = "<h4 style='margin:14px 0 6px;'>Últimas subidas automáticas</h4><table><tr><th>Fecha</th><th>Título</th><th>Destino</th><th>Proxy limpio</th></tr>";
+    hist.forEach(function(it) {
+      var label = esc(it.title || "") + (it.episodeLabel ? (" <span class='small'>(" + esc(it.episodeLabel) + ")</span>") : "");
+      histHtml += "<tr><td class='small'>" + esc(formatLimaDateTime(it.at)) + "</td><td><b>" + label + "</b></td><td class='small'>" + esc(it.playlistName || "") + " · " + esc(it.group || "") + "</td><td class='small'><a href='" + esc(it.proxyUrl || "#") + "' target='_blank' rel='noopener'>" + esc(it.proxyUrl || "") + "</a></td></tr>";
+    });
+    histHtml += "</table>";
+  } else {
+    histHtml = "<p class='small' style='margin-top:10px;'>Aún no hay subidas nuevas registradas desde la línea base actual. Sube una película a <b>CINE 2026 / CINE 4K / Cine por Genero</b> o capítulos a <b>SERIES</b> y aparecerán aquí automáticamente.</p>";
+  }
+
+  return "<div class='card'>" +
+    "<div style='display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;'>" +
+      "<h2 style='margin:0;'>🔄 Vigilante Automático Dropbox → Cloudflare → Catálogo</h2>" +
+      "<div style='display:flex;gap:8px;align-items:center;flex-wrap:wrap;'>" + statusDot + " " + permBadge + "</div>" +
+    "</div>" +
+    "<p class='small' style='margin:8px 0;'>Carpeta vigilada: <b>" + esc(AUTOSYNC.watchPath || "/TeamG Store") + "</b> · " + lastStr + "</p>" +
+    errHtml +
+    permActionHtml +
+    "<div style='display:flex;gap:8px;flex-wrap:wrap;margin-top:8px;'>" +
+      "<button type='button' class='act green' id='btnAutoSyncNow' style='margin:0;'>" + (AUTOSYNC_BUSY ? "⏳ Revisando Dropbox..." : "🔄 Revisar Dropbox ahora") + "</button>" +
+      "<button type='button' class='plain' id='btnAutoSyncToggle'>" + (AUTOSYNC.enabled ? "⏸ Pausar vigilante" : "▶ Reanudar vigilante") + "</button>" +
+    "</div>" +
+    histHtml +
+  "</div>";
+}
+
+function bindAutoSyncHomeEvents() {
+  var btnNow = document.getElementById("btnAutoSyncNow");
+  if (btnNow) {
+    btnNow.onclick = function() {
+      if (AUTOSYNC_BUSY) return;
+      AUTOSYNC_BUSY = true;
+      btnNow.disabled = true;
+      btnNow.textContent = "⏳ Revisando Dropbox...";
+      api("/api/ott/admin/autosync/sync", "POST", {}).then(function(res) {
+        AUTOSYNC_BUSY = false;
+        AUTOSYNC = res;
+        renderDropboxPendingBanner();
+        refresh();
+        var sr = res && res.syncResult;
+        if (sr && (sr.moviesPublished || sr.episodesPublished)) {
+          alert("✓ Sincronización completada: " + (sr.moviesPublished || 0) + " película(s) y " + (sr.episodesPublished || 0) + " episodio(s) publicados.");
+        }
+      }).catch(function(err) {
+        AUTOSYNC_BUSY = false;
+        btnNow.disabled = false;
+        btnNow.textContent = "🔄 Revisar Dropbox ahora";
+        alert("Error al sincronizar Dropbox: " + err.message);
+      });
+    };
+  }
+  var btnTog = document.getElementById("btnAutoSyncToggle");
+  if (btnTog) {
+    btnTog.onclick = function() {
+      var next = !(AUTOSYNC && AUTOSYNC.enabled);
+      api("/api/ott/admin/autosync/toggle", "POST", { enabled: next }).then(function(res) {
+        AUTOSYNC = res;
+        render();
+      }).catch(function(err) { alert(err.message); });
+    };
+  }
+  var btnOAuth = document.getElementById("btnOpenDbxOAuth");
+  if (btnOAuth) {
+    btnOAuth.onclick = function() {
+      api("/api/ott/admin/autosync/dropbox-oauth-url").then(function(r) {
+        if (r && r.url) window.open(r.url, "_blank");
+      }).catch(function(err) { alert(err.message); });
+    };
+  }
+  var btnCode = document.getElementById("btnSaveDbxOAuthCode");
+  if (btnCode) {
+    btnCode.onclick = function() {
+      var inp = document.getElementById("inpDbxOAuthCode");
+      var code = inp ? inp.value.trim() : "";
+      if (!code) { alert("Primero pulsa '1. Abrir permiso Dropbox', autoriza y pega el código que te muestre Dropbox."); return; }
+      btnCode.disabled = true;
+      btnCode.textContent = "Guardando...";
+      api("/api/ott/admin/autosync/dropbox-oauth-code", "POST", { code: code }).then(function(res) {
+        AUTOSYNC = res;
+        render();
+        alert("✓ ¡Dropbox conectado de forma permanente (sin caducidad)!");
+      }).catch(function(err) {
+        btnCode.disabled = false;
+        btnCode.textContent = "3. Guardar permanente";
+        alert("Error validando código: " + err.message);
+      });
+    };
+  }
+}
+
 function render() {
   var expiringList = getExpiringDevicesList();
   var expiringByDevId = {};
   expiringList.forEach(function(item) { expiringByDevId[item.device.id] = item; });
   renderExpiryNotification(expiringList);
+  renderDropboxPendingBanner();
+  var pendingSeriesCount = (AUTOSYNC && Array.isArray(AUTOSYNC.pendingSeries)) ? AUTOSYNC.pendingSeries.length : 0;
 
   var t = document.getElementById("tabs");
   t.innerHTML = "";
@@ -655,6 +912,8 @@ function render() {
     var b = document.createElement("button");
     if (x === "Devices" && expiringList.length > 0) {
       b.innerHTML = esc(x) + " <span class='tab-alert-pill' title='Dispositivos vencidos o por vencer en ≤ 2 días'>" + expiringList.length + "</span>";
+    } else if (x === "Playlists" && pendingSeriesCount > 0) {
+      b.innerHTML = esc(x) + " <span class='tab-alert-pill' style='background:#d97706' title='Series nuevas en Dropbox esperando casa de estudio'>" + pendingSeriesCount + "</span>";
     } else {
       b.textContent = x;
     }
@@ -675,7 +934,8 @@ function render() {
   if (TAB === "Dinero") { renderPayments(a); }
 
   if (TAB === "Home") {
-    a.innerHTML = "<div class='card'><h2>Home</h2><p>Fake-users: <b>" + DATA.users.length + "</b> · Devices: <b>" + DATA.devices.length + "</b> · Playlists: <b>" + DATA.playlists.length + "</b> <span class='small'>(store: " + esc(DATA.mode) + ")</span></p><p class='small'>1. Crea fake-users · 2. Agrega M3U en Playlists · 3. Edita canales/logos · 4. Activa y asigna en Devices o por Código TV.</p></div>";
+    a.innerHTML = "<div class='card'><h2>Home</h2><p>Fake-users: <b>" + DATA.users.length + "</b> · Devices: <b>" + DATA.devices.length + "</b> · Playlists: <b>" + DATA.playlists.length + "</b> <span class='small'>(store: " + esc(DATA.mode) + ")</span></p><p class='small'>1. Crea fake-users · 2. Agrega M3U en Playlists · 3. Edita canales/logos · 4. Activa y asigna en Devices o por Código TV.</p></div>" + renderAutoSyncHomeSection();
+    bindAutoSyncHomeEvents();
   }
 
   if (TAB === "Activar TV") {

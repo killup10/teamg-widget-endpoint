@@ -66,10 +66,11 @@ async function init() {
       icons: wrap(db.collection('ott_icons')),
       codes: wrap(db.collection('ott_codes')),
       payments: wrap(db.collection('ott_payments')),
+      autosync: wrap(db.collection('ott_autosync')),
     };
     console.log('[OTT] store: mongo');
   } else {
-    cols = { mode: 'memory', users: memCol(), devices: memCol(), playlists: memCol(), icons: memCol(), codes: memCol(), payments: memCol() };
+    cols = { mode: 'memory', users: memCol(), devices: memCol(), playlists: memCol(), icons: memCol(), codes: memCol(), payments: memCol(), autosync: memCol() };
     console.log('[OTT] store: memory (pon MONGODB_URI en Render para producción)');
   }
   return cols;

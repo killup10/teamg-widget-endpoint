@@ -1264,7 +1264,30 @@ async function authedDevice(body, query) {
   return { cols, user, dev };
 }
 
-async function searchYouTubeTrailer(title) {
+async function isYouTubeTrailerEmbeddable(videoId) {
+  if (!videoId || !/^[a-zA-Z0-9_-]{11}$/.test(videoId)) return false;
+  const ctl = new AbortController();
+  const t = setTimeout(() => ctl.abort(), 3500);
+  try {
+    const oembedUrl = 'https://www.youtube.com/oembed?url=' + encodeURIComponent('https://www.youtube.com/watch?v=' + videoId) + '&format=json';
+    const r = await fetch(oembedUrl, {
+      signal: ctl.signal,
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
+      }
+    });
+    if (!r.ok) return false;
+    const data = await r.json().catch(() => null);
+    if (data && /\bvevo\b/i.test(String(data.author_name || ''))) return false;
+    return true;
+  } catch (e) {
+    return null; // indeterminado por red
+  } finally {
+    clearTimeout(t);
+  }
+}
+
+async function searchYouTubeTrailerCandidates(title) {
   const searchUrl = 'https://www.youtube.com/results?search_query=' + encodeURIComponent(title + ' trailer');
   const ctl = new AbortController();
   const t = setTimeout(() => ctl.abort(), 12000);
@@ -1276,15 +1299,37 @@ async function searchYouTubeTrailer(title) {
         'Accept-Language': 'es-ES,es;q=0.9,en;q=0.8'
       }
     });
-    if (!r.ok) return null;
+    if (!r.ok) return [];
     const text = await r.text();
-    const m = text.match(/\/watch\?v=([a-zA-Z0-9_-]{11})/);
-    return m ? m[1] : null;
+    const seen = new Set();
+    const rawIds = [];
+    for (const m of text.matchAll(/"videoId":"([a-zA-Z0-9_-]{11})"/g)) {
+      if (!seen.has(m[1])) {
+        seen.add(m[1]);
+        rawIds.push(m[1]);
+        if (rawIds.length >= 8) break;
+      }
+    }
+    if (rawIds.length === 0) {
+      const fallback = text.match(/\/watch\?v=([a-zA-Z0-9_-]{11})/);
+      if (fallback) rawIds.push(fallback[1]);
+    }
+    if (rawIds.length === 0) return [];
+    const checks = await Promise.all(rawIds.map((id) => isYouTubeTrailerEmbeddable(id)));
+    const verified = rawIds.filter((id, idx) => checks[idx] === true);
+    if (verified.length > 0) return verified;
+    const nonBlocked = rawIds.filter((id, idx) => checks[idx] !== false);
+    return nonBlocked.length > 0 ? nonBlocked : rawIds;
   } catch (e) {
-    return null;
+    return [];
   } finally {
     clearTimeout(t);
   }
+}
+
+async function searchYouTubeTrailer(title) {
+  const candidates = await searchYouTubeTrailerCandidates(title);
+  return candidates[0] || null;
 }
 
 async function handle(req, res, pathname, query, body) {
@@ -1320,12 +1365,14 @@ async function handle(req, res, pathname, query, body) {
   if (pathname === '/api/ott/trailer' && req.method === 'GET') {
     const q = String(query.q || '').trim();
     if (!q) return json(res, 400, { ok: false, error: 'Falta parametro q' });
-    const videoId = await searchYouTubeTrailer(q);
+    const videoIds = await searchYouTubeTrailerCandidates(q);
+    const videoId = videoIds[0] || null;
     if (videoId) {
       return json(res, 200, {
         ok: true,
         videoId: videoId,
-        embedUrl: 'https://www.youtube-nocookie.com/embed/' + videoId + '?autoplay=1&rel=0&modestbranding=1',
+        videoIds: videoIds,
+        embedUrl: 'https://www.youtube.com/embed/' + videoId + '?autoplay=1&playsinline=1&rel=0&modestbranding=1&enablejsapi=1',
         watchUrl: 'https://www.youtube.com/watch?v=' + videoId
       });
     }
@@ -2445,6 +2492,12 @@ function fetchWithRedirects(targetUrl, options, maxRedirects, callback) {
       } });
       invalidatePlaylistsMetadataCache();
       invalidateCatalogHostIndex();
+      Promise.resolve().then(async () => {
+        try {
+          const autosync = require('./dropbox-autosync');
+          await autosync.flushMatchedPendingSeries(cols, makeInternalAdminApiCall(cols, host));
+        } catch (_) {}
+      });
       return json(res, 200, { ok: true, count: body.channels.length });
     }
 
@@ -2488,10 +2541,81 @@ function fetchWithRedirects(targetUrl, options, maxRedirects, callback) {
       return json(res, 200, { ok: true, url: fullUrl, relUrl: fullUrl, id: iconId });
     }
 
+    if (sub.indexOf('autosync/') === 0) {
+      const autosync = require('./dropbox-autosync');
+      const action = sub.slice('autosync/'.length);
+      const internalCall = makeInternalAdminApiCall(cols, req.headers.host || 'ott.teamg.store');
+      try {
+        if (action === 'status' && req.method === 'GET') {
+          return json(res, 200, await autosync.getAdminSummary(cols));
+        }
+        if (action === 'sync' && req.method === 'POST') {
+          const syncRes = await autosync.syncOnce(cols, internalCall);
+          const summary = await autosync.getAdminSummary(cols);
+          return json(res, 200, { ...summary, syncResult: syncRes });
+        }
+        if (action === 'assign' && req.method === 'POST') {
+          const assignRes = await autosync.assignPendingSeries({
+            cols,
+            apiCall: internalCall,
+            pendingKey: String(body.pendingKey || ''),
+            playlistId: String(body.playlistId || ''),
+            groupName: String(body.groupName || ''),
+            coverUrl: String(body.coverUrl || ''),
+            posterUrl: String(body.posterUrl || ''),
+            useTmdbCover: body.useTmdbCover !== false
+          });
+          const summary = await autosync.getAdminSummary(cols);
+          return json(res, 200, { ...summary, assignResult: assignRes });
+        }
+        if (action === 'dismiss' && req.method === 'POST') {
+          await autosync.dismissPendingSeries(cols, String(body.pendingKey || ''), Boolean(body.ignoreForever));
+          return json(res, 200, await autosync.getAdminSummary(cols));
+        }
+        if (action === 'toggle' && req.method === 'POST') {
+          const enabled = Boolean(body.enabled);
+          const existingCfg = await cols.autosync.findOne({ _id: 'config' });
+          if (existingCfg) await cols.autosync.updateOne({ _id: 'config' }, { $set: { enabled } });
+          else await cols.autosync.insertOne({ _id: 'config', enabled });
+          return json(res, 200, await autosync.getAdminSummary(cols));
+        }
+        if (action === 'reset-baseline' && req.method === 'POST') {
+          await autosync.initBaselineCursor(cols);
+          return json(res, 200, await autosync.getAdminSummary(cols));
+        }
+        if (action === 'dropbox-oauth-url' && req.method === 'GET') {
+          const cfg = await autosync.getConfig(cols);
+          return json(res, 200, { ok: true, url: autosync.getDropboxOAuthUrl(cfg) });
+        }
+        if (action === 'dropbox-oauth-code' && req.method === 'POST') {
+          await autosync.exchangeDropboxAuthCode(cols, String(body.code || ''));
+          return json(res, 200, await autosync.getAdminSummary(cols));
+        }
+      } catch (errAuto) {
+        return json(res, 400, { ok: false, error: (errAuto && errAuto.message) || 'Error en autosync' });
+      }
+    }
+
     return json(res, 404, { ok: false });
   }
 
   return json(res, 404, { ok: false });
+}
+
+function normalizeDropboxStreamUrl(url) {
+  if (!url || !/^https?:\/\/(?:www\.|dl\.)?dropbox(?:usercontent)?\.com\//i.test(url)) return url;
+  if (/\/cd\/\d+\//i.test(url)) return url;
+  if (/^https?:\/\/dl\.dropbox(?:usercontent)?\.com\//i.test(url) && !/[?&]dl=[01](?:&|#|$)/i.test(url)) {
+    return url;
+  }
+  try {
+    const parsed = new URL(url);
+    parsed.searchParams.delete('dl');
+    parsed.searchParams.set('raw', '1');
+    return parsed.href;
+  } catch (e) {
+    return url;
+  }
 }
 
 function handleStream(req, res, query) {
@@ -2505,7 +2629,7 @@ function handleStream(req, res, query) {
     return res.end();
   }
 
-  const targetUrl = unwrapNestedStreamUrl(query.url || '');
+  const targetUrl = normalizeDropboxStreamUrl(unwrapNestedStreamUrl(query.url || ''));
   if (!targetUrl || (targetUrl.indexOf('http://') !== 0 && targetUrl.indexOf('https://') !== 0) || isBlockedInternalUrl(targetUrl)) {
     res.writeHead(400, { 'Content-Type': 'text/plain', 'Access-Control-Allow-Origin': '*' });
     return res.end('Invalid URL');
@@ -2855,4 +2979,46 @@ async function handleStreamRequest(req, res, query = {}) {
   return handleStream(req, res, enrichedQuery);
 }
 
-module.exports = { handle, handleStream, handleStreamRequest, signProxyTicket, verifyProxyTicket, authorizeMediaProxyRequest, authorizeImgProxyRequest, invalidateCatalogHostIndex, isAdminRequest, isBlockedInternalUrl, isBlockedIpAddress, unwrapNestedStreamUrl, safeDnsLookup, assertSafeRemoteUrl, normalizeColor, normalizeBadge, normalizeExpires, playlistExpired, summarizePlaylistAdditions, normalizeRecentAdditionItem, buildCatalogShowcase, buildAssignedPlaylists, isHalloween, isNavidad, isAutoAllPlansPlaylist, HALLOWEEN_ORANGE, NAVIDAD_RED };
+function makeInternalAdminApiCall(cols, host) {
+  return async function internalApiCall(pathname, method = 'GET', body = {}, query = {}) {
+    await ensureAdmin(cols);
+    let token = ADMIN();
+    if (!token) {
+      const admUser = await cols.users.findOne({ role: 'admin' });
+      if (!admUser) throw new Error('No existe usuario administrador para llamada interna.');
+      token = admSign(admUser._id);
+    }
+    let status = 200, data = null;
+    await handle(
+      {
+        method,
+        headers: {
+          'x-admin-key': token,
+          host: host || 'ott.teamg.store'
+        }
+      },
+      {
+        writeHead(code) { status = code; },
+        end(raw) {
+          try { data = JSON.parse(raw); }
+          catch (_) { data = raw; }
+        }
+      },
+      pathname,
+      query,
+      body
+    );
+    if (status !== 200) {
+      throw new Error(`Internal API ${pathname} HTTP ${status}: ${typeof data === 'string' ? data : JSON.stringify(data)}`);
+    }
+    return data;
+  };
+}
+
+async function runDropboxAutoSyncTick() {
+  const cols = await store.init();
+  const autosync = require('./dropbox-autosync');
+  return await autosync.syncOnce(cols, makeInternalAdminApiCall(cols, process.env.OTT_PUBLIC_HOST || 'ott.teamg.store'));
+}
+
+module.exports = { handle, handleStream, handleStreamRequest, runDropboxAutoSyncTick, makeInternalAdminApiCall, signProxyTicket, verifyProxyTicket, authorizeMediaProxyRequest, authorizeImgProxyRequest, invalidateCatalogHostIndex, isAdminRequest, isBlockedInternalUrl, isBlockedIpAddress, unwrapNestedStreamUrl, safeDnsLookup, assertSafeRemoteUrl, normalizeColor, normalizeBadge, normalizeExpires, playlistExpired, summarizePlaylistAdditions, normalizeRecentAdditionItem, buildCatalogShowcase, buildAssignedPlaylists, isHalloween, isNavidad, isAutoAllPlansPlaylist, HALLOWEEN_ORANGE, NAVIDAD_RED };

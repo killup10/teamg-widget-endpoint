@@ -618,4 +618,13 @@ server.listen(PORT, () => {
     const { ensureYtDlp } = require('./scripts/ensure-yt-dlp');
     ensureYtDlp().catch((e) => console.warn('[yt-dlp] Init warning:', e.message));
   } catch (_) {}
+  if (typeof ottApi.runDropboxAutoSyncTick === 'function') {
+    const intervalMs = Math.max(45000, Number(process.env.DROPBOX_AUTOSYNC_MS) || 90000);
+    setTimeout(() => {
+      ottApi.runDropboxAutoSyncTick().catch((e) => console.warn('[AutoSync] Initial tick warning:', e.message));
+    }, 12000);
+    setInterval(() => {
+      ottApi.runDropboxAutoSyncTick().catch((e) => console.warn('[AutoSync] Tick warning:', e.message));
+    }, intervalMs).unref();
+  }
 });

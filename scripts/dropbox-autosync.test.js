@@ -1,0 +1,112 @@
+'use strict';
+const assert = require('node:assert/strict');
+delete process.env.MONGODB_URI;
+process.env.ADMIN_KEY = 'autosync-test-admin';
+
+const autosync = require('../dropbox-autosync');
+const store = require('../ott-store');
+const { handle, makeInternalAdminApiCall } = require('../ott-api');
+
+// 1. Filename cleaning & episode parsing
+assert.deepEqual(
+  autosync.cleanMovieFilename('Origenes.secretos.2020.WEB-DL.1080p-Cast.mkv'),
+  { title: 'Origenes secretos', year: '2020' }
+);
+assert.deepEqual(
+  autosync.cleanMovieFilename('Terror en el Amazonas.mkv'),
+  { title: 'Terror en el Amazonas', year: '' }
+);
+assert.deepEqual(
+  autosync.parseEpisodeFromPath('Stick.2025.S02E08.Fast.Greens.mkv', ''),
+  { isTrailer: false, season: 2, episode: 8 }
+);
+assert.deepEqual(
+  autosync.parseEpisodeFromPath('2x5.mkv', ''),
+  { isTrailer: false, season: 2, episode: 5 }
+);
+assert.deepEqual(
+  autosync.parseEpisodeFromPath('Cap 14.mp4', 'Temporada 3'),
+  { isTrailer: false, season: 3, episode: 14 }
+);
+assert.deepEqual(
+  autosync.parseEpisodeFromPath('Tráiler oficial temporada 2.mp4', ''),
+  { isTrailer: true, season: 0, episode: 0 }
+);
+
+// 2. Folder classification across movies and series
+const c1 = autosync.classifyDropboxEntry({
+  '.tag': 'file',
+  name: 'Pelicula.2026.1080p.mkv',
+  size: 900000000,
+  path_display: '/TeamG Store/CINE 2026/Pelicula.2026.1080p.mkv'
+}, '/TeamG Store');
+assert.equal(c1.kind, 'movie');
+assert.equal(c1.route.playlistId, '9a13a2e0159629af');
+
+const c2 = autosync.classifyDropboxEntry({
+  '.tag': 'file',
+  name: 'Pelicula.4K.mkv',
+  size: 900000000,
+  path_display: '/TeamG Store/CINE 4K/Pelicula.4K.mkv'
+}, '/TeamG Store');
+assert.equal(c2.kind, 'movie');
+assert.equal(c2.route.is4k, true);
+assert.equal(c2.route.playlistId, 'da180f29ef46250f');
+
+const c3 = autosync.classifyDropboxEntry({
+  '.tag': 'file',
+  name: '2x9.mkv',
+  size: 900000000,
+  path_display: '/TeamG Store/SERIES/Sticks Cracks del golf/2x9.mkv'
+}, '/TeamG Store');
+assert.equal(c3.kind, 'series');
+assert.equal(c3.seriesFolder, 'Sticks Cracks del golf');
+
+// 3. Series matching keys (accent/colon/stopword resilience)
+assert.equal(
+  autosync.strictSeriesKey('Sticks Cracks del golf'),
+  autosync.strictSeriesKey('Sticks: Cracks del golf')
+);
+assert.equal(
+  autosync.looseSeriesKey('Los Anillos del poder'),
+  autosync.looseSeriesKey('Los anillos De Poder')
+);
+assert.equal(
+  autosync.looseSeriesKey('Beast game'),
+  autosync.looseSeriesKey('Beast Games')
+);
+
+// 4. Dropbox URL cleaning
+assert.equal(
+  autosync.normalizeDropboxDirectUrl('https://www.dropbox.com/scl/fi/abc123/Movie.mkv?rlkey=xyz987&st=111&dl=0'),
+  'https://dl.dropbox.com/scl/fi/abc123/Movie.mkv?rlkey=xyz987'
+);
+
+// 5. Exact genre group mapping per movie playlist
+assert.equal(autosync.mapMovieGenreToGroup([27, 53], 'Terror X', 'cine2026'), 'TERROR | SUSPENSO');
+assert.equal(autosync.mapMovieGenreToGroup([27], 'Terror X', 'cine4k'), 'Terror | Suspenso');
+assert.equal(autosync.mapMovieGenreToGroup([28, 12], 'Accion X', 'cinegenero'), 'Accion | Aventura');
+
+// 6. Admin status API check (never leaks tokens)
+(async () => {
+  const cols = await store.init();
+  await cols.autosync.insertOne({
+    _id: 'config',
+    enabled: true,
+    dropboxAppKey: 'key123',
+    dropboxAppSecret: 'sec123',
+    dropboxAccessToken: 'tok_secret_never_leak',
+    cloudflareApiToken: 'cf_secret_never_leak'
+  });
+  const apiCall = makeInternalAdminApiCall(cols, 'ott.teamg.store');
+  const st = await apiCall('/api/ott/admin/autosync/status', 'GET');
+  assert.equal(st.ok, true);
+  assert.equal(st.configured, true);
+  const serialized = JSON.stringify(st);
+  assert.ok(!serialized.includes('tok_secret_never_leak'), 'Must never leak Dropbox token');
+  assert.ok(!serialized.includes('cf_secret_never_leak'), 'Must never leak Cloudflare token');
+
+  const cardBuf = await autosync.renderHorizontalCardBuffer({ title: 'Película Prueba 4K', backdropUrl: '', logoUrl: '' }, true);
+  assert.ok(Buffer.isBuffer(cardBuf) && cardBuf.length > 2000 && cardBuf[0] === 0xff && cardBuf[1] === 0xd8, 'Must render valid JPEG card via sharp');
+  console.log('dropbox-autosync.test.js PASSED (card bytes:', cardBuf.length + ')');
+})();
