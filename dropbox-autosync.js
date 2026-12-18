@@ -605,11 +605,15 @@ async function resolveSeriesTmdb(cfg, seriesTitleQuery) {
 
 async function getTmdbEpisodeSpanishName(cfg, tmdbId, season, episode) {
   if (!cfg.tmdbToken || !tmdbId || !season || !episode) return '';
-  const ep = await tmdbGet(cfg, `/tv/${tmdbId}/season/${season}/episode/${episode}`, { language: 'es-MX' });
-  const name = ep && ep.name ? String(ep.name).trim() : '';
-  if (!name) return '';
-  if (/^(?:episodio|episode|cap[ií]tulo)\s*\d+$/i.test(name)) return '';
-  return name;
+  const genericRe = /^(?:episodio|episode|cap[ií]tulo|ep\.?)\s*\d+$/i;
+  for (const lang of ['es-MX', 'es-ES', 'en-US']) {
+    const ep = await tmdbGet(cfg, `/tv/${tmdbId}/season/${season}/episode/${episode}`, { language: lang });
+    const name = ep && ep.name ? String(ep.name).trim() : '';
+    if (name && !genericRe.test(name) && isLatinTitle(name)) {
+      return name;
+    }
+  }
+  return '';
 }
 
 function escapeXml(s) {
