@@ -106,6 +106,14 @@ assert.equal(autosync.mapMovieGenreToGroup([28, 12], 'Accion X', 'cinegenero'), 
   assert.ok(!serialized.includes('tok_secret_never_leak'), 'Must never leak Dropbox token');
   assert.ok(!serialized.includes('cf_secret_never_leak'), 'Must never leak Cloudflare token');
 
+  assert.equal(autosync.isLatinTitle('El crucero de los ladrones'), true);
+  assert.equal(autosync.isLatinTitle('चोर निकल के भागा २'), false);
+  const picked = autosync.pickBestMovieCandidate([
+    { id: 9502, title: 'Kung Fu Panda', release_date: '2008-06-04', backdrop_path: '/a.jpg' },
+    { id: 1558788, title: 'Kung Fu', release_date: '2025-10-07', backdrop_path: '/b.jpg' }
+  ], 'Kung fu', true);
+  assert.equal(picked.id, 1558788);
+
   const cardBuf = await autosync.renderHorizontalCardBuffer({ title: 'Película Prueba 4K', backdropUrl: '', logoUrl: '' }, true);
   assert.ok(Buffer.isBuffer(cardBuf) && cardBuf.length > 2000 && cardBuf[0] === 0xff && cardBuf[1] === 0xd8, 'Must render valid JPEG card via sharp');
   console.log('dropbox-autosync.test.js PASSED (card bytes:', cardBuf.length + ')');

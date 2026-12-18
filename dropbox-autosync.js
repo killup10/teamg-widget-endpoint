@@ -450,7 +450,38 @@ async function tmdbGet(cfg, apiPath, params = {}) {
   return await res.json().catch(() => null);
 }
 
-async function resolveMovieTmdb(cfg, rawFilename) {
+function isLatinTitle(str) {
+  const s = String(str || '').trim();
+  if (!s) return false;
+  return /[a-zA-Z]/.test(s) && !/[\u0900-\u097F\u0600-\u06FF\u0400-\u04FF\u0590-\u05FF\u3040-\u30FF\u4E00-\u9FFF\uAC00-\uD7AF]/.test(s);
+}
+
+function pickBestMovieCandidate(results, queryTitle, preferRecentYear) {
+  if (!Array.isArray(results) || results.length === 0) return null;
+  const qNorm = strictSeriesKey(queryTitle);
+  let best = results[0];
+  let bestScore = -1e9;
+  for (let i = 0; i < results.length; i++) {
+    const r = results[i];
+    let score = Math.max(0, 15 - i);
+    if (r.backdrop_path || r.poster_path) score += 20;
+    const tNorm = strictSeriesKey(r.title || '');
+    const oNorm = strictSeriesKey(r.original_title || '');
+    if (qNorm && (tNorm === qNorm || oNorm === qNorm)) score += 100;
+    if (preferRecentYear) {
+      const yr = parseInt(String(r.release_date || '').slice(0, 4), 10) || 0;
+      if (yr >= 2025) score += 45;
+      else if (yr === 2024) score += 15;
+    }
+    if (score > bestScore) {
+      bestScore = score;
+      best = r;
+    }
+  }
+  return best;
+}
+
+async function resolveMovieTmdb(cfg, rawFilename, opts = {}) {
   const cleaned = cleanMovieFilename(rawFilename);
   let found = null;
   const years = cleaned.year ? [cleaned.year, ''] : [''];
@@ -460,7 +491,7 @@ async function resolveMovieTmdb(cfg, rawFilename) {
       if (yr) params.primary_release_year = yr;
       const data = await tmdbGet(cfg, '/search/movie', params);
       if (data && Array.isArray(data.results) && data.results.length > 0) {
-        found = data.results.find(r => r.backdrop_path || r.poster_path) || data.results[0];
+        found = pickBestMovieCandidate(data.results, cleaned.title, Boolean(opts.preferRecentYear && !yr));
         break;
       }
     }
@@ -482,7 +513,15 @@ async function resolveMovieTmdb(cfg, rawFilename) {
     tmdbGet(cfg, '/movie/' + found.id + '/images', {})
   ]);
 
-  const displayTitle = (detailsMx && detailsMx.title) || found.title || cleaned.title;
+  let displayTitle = (detailsMx && detailsMx.title) || found.title || cleaned.title;
+  if (!isLatinTitle(displayTitle) && isLatinTitle(cleaned.title)) {
+    const detailsEs = await tmdbGet(cfg, '/movie/' + found.id, { language: 'es-ES' });
+    if (detailsEs && isLatinTitle(detailsEs.title)) {
+      displayTitle = detailsEs.title;
+    } else {
+      displayTitle = cleaned.title;
+    }
+  }
   const genreIds = (detailsMx && Array.isArray(detailsMx.genres))
     ? detailsMx.genres.map(g => g.id)
     : (found.genre_ids || []);
@@ -952,7 +991,7 @@ async function publishMovieEntry({ cols, cfg, apiCall, entry, route }) {
   const extMatch = String(entry.name || '').match(/\.[a-z0-9]{2,4}$/i);
   const ext = extMatch ? extMatch[0].toLowerCase() : '.mkv';
 
-  const meta = await resolveMovieTmdb(cfg, entry.name);
+  const meta = await resolveMovieTmdb(cfg, entry.name, { preferRecentYear: route.kind === 'cine2026' });
   const slugPath = buildCleanSlug(meta.title || entry.name, route.slugSuffix, ext);
   const proxyUrl = await registerCloudflareProxySlug(cfg, slugPath, directUrl);
 
@@ -1431,5 +1470,7 @@ module.exports = {
   strictSeriesKey,
   looseSeriesKey,
   normalizeDropboxDirectUrl,
-  renderHorizontalCardBuffer
+  renderHorizontalCardBuffer,
+  isLatinTitle,
+  pickBestMovieCandidate
 };
