@@ -256,6 +256,7 @@ async function getState(cols) {
     try { await cols.autosync.insertOne(st); } catch (e) { st = await cols.autosync.findOne({ _id: 'state' }) || st; }
   }
   st.processedIds = st.processedIds || {};
+  st.processedTeamGPlayIds = st.processedTeamGPlayIds || {};
   st.seriesMappings = st.seriesMappings || {};
   st.pendingSeries = st.pendingSeries || {};
   st.ignoredFolders = st.ignoredFolders || {};
@@ -270,6 +271,12 @@ async function saveState(cols, st) {
     const trimmed = {};
     keys.slice(keys.length - 4000).forEach(k => { trimmed[k] = st.processedIds[k]; });
     st.processedIds = trimmed;
+  }
+  const tgKeys = Object.keys(st.processedTeamGPlayIds || {});
+  if (tgKeys.length > 4500) {
+    const trimmedTg = {};
+    tgKeys.slice(tgKeys.length - 4000).forEach(k => { trimmedTg[k] = st.processedTeamGPlayIds[k]; });
+    st.processedTeamGPlayIds = trimmedTg;
   }
   if (Array.isArray(st.recentHistory) && st.recentHistory.length > 40) {
     st.recentHistory = st.recentHistory.slice(0, 40);
@@ -1077,6 +1084,18 @@ async function publishMovieEntry({ cols, cfg, apiCall, entry, route }) {
     channels: [newMovie, ...current]
   });
 
+  let teamgPlayRes = null;
+  try {
+    teamgPlayRes = await require('./teamg-play-sync').syncMovieToTeamGPlay({
+      cfg,
+      routeKind: route.kind,
+      meta,
+      directDropboxUrl: directUrl
+    });
+  } catch (tgErr) {
+    console.warn('[TeamGPlay Sync] Movie warning:', tgErr && tgErr.message);
+  }
+
   return {
     skippedDuplicate: false,
     title: meta.title,
@@ -1084,8 +1103,55 @@ async function publishMovieEntry({ cols, cfg, apiCall, entry, route }) {
     playlistId: route.playlistId,
     playlistName: route.playlistName,
     proxyUrl,
-    iconUrl
+    iconUrl,
+    teamgPlay: teamgPlayRes
   };
+}
+
+async function syncSeriesBatchToTeamGPlay({ cfg, state, topFolder, seriesFolder, files, tmdbSeries }) {
+  const pendingFiles = (files || []).filter(f => f.fileId && state.processedTeamGPlayIds[f.fileId] !== (f.rev || '1'));
+  if (pendingFiles.length === 0) return { added: 0 };
+
+  const resolvedSeries = tmdbSeries || await resolveSeriesTmdb(cfg, seriesFolder).catch(() => null);
+  const tmdbId = resolvedSeries ? resolvedSeries.tmdbId : null;
+
+  const sorted = [...pendingFiles].sort((a, b) => {
+    const sa = a.isTrailer ? 0 : (a.season || 1);
+    const sb = b.isTrailer ? 0 : (b.season || 1);
+    if (sa !== sb) return sa - sb;
+    return (a.episode || 0) - (b.episode || 0);
+  });
+
+  const episodeItems = [];
+  for (const f of sorted) {
+    const directDropboxUrl = await ensurePublicDropboxStreamUrl(cfg, f.fileId || f.pathDisplay);
+    const season = f.season || 1;
+    const episode = f.episode || 1;
+    const esEpTitle = (!f.isTrailer && tmdbId)
+      ? await getTmdbEpisodeSpanishName(cfg, tmdbId, season, episode)
+      : '';
+    episodeItems.push({
+      isTrailer: Boolean(f.isTrailer),
+      season,
+      episode,
+      chapterTitle: f.isTrailer ? 'Tráiler' : (esEpTitle || ('Episodio ' + episode)),
+      directDropboxUrl
+    });
+  }
+
+  const res = await require('./teamg-play-sync').syncEpisodesToTeamGPlay({
+    cfg,
+    topFolder,
+    seriesFolder,
+    episodeItems,
+    tmdbSeries: resolvedSeries,
+    helpers: { strictSeriesKey, looseSeriesKey, stringSimilarity }
+  });
+
+  for (const f of pendingFiles) {
+    state.processedTeamGPlayIds[f.fileId] = f.rev || '1';
+  }
+  return res;
 }
 
 async function initBaselineCursor(cols) {
@@ -1413,8 +1479,20 @@ async function syncOnce(cols, apiCall) {
               proxyUrl: pub.entries[0].url
             });
           }
+          try {
+            await syncSeriesBatchToTeamGPlay({
+              cfg,
+              state: freshState,
+              topFolder: cls.topFolder,
+              seriesFolder: match.groupName || cls.seriesFolder,
+              files
+            });
+          } catch (tgErr) {
+            console.warn('[TeamGPlay Sync] Series warning:', tgErr && tgErr.message);
+          }
         } else {
-          // NEW SERIES -> PAUSE (⏸️ En espera) until user assigns studio/playlist!
+          // NEW SERIES -> PAUSE (⏸️ En espera) for OTT TV until user assigns studio/playlist,
+          // while syncing immediately to TeamG Play (default subcategoria: Netflix)!
           const existingPending = freshState.pendingSeries[folderKey];
           let tmdbHint = existingPending ? {
             title: existingPending.suggestedTitle,
@@ -1422,6 +1500,19 @@ async function syncOnce(cols, apiCall) {
             hintPlaylistId: existingPending.suggestedPlaylistId,
             tmdbId: existingPending.tmdbId
           } : await resolveSeriesTmdb(cfg, cls.seriesFolder).catch(() => null);
+
+          try {
+            await syncSeriesBatchToTeamGPlay({
+              cfg,
+              state: freshState,
+              topFolder: cls.topFolder,
+              seriesFolder: cls.seriesFolder,
+              files,
+              tmdbSeries: tmdbHint
+            });
+          } catch (tgErr) {
+            console.warn('[TeamGPlay Sync] New series warning:', tgErr && tgErr.message);
+          }
 
           const mergedEpisodes = existingPending && Array.isArray(existingPending.episodes)
             ? [...existingPending.episodes]

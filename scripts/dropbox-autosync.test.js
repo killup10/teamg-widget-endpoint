@@ -124,5 +124,44 @@ assert.equal(autosync.mapMovieGenreToGroup([28, 12], 'Accion X', 'cinegenero'), 
 
   const cardBuf = await autosync.renderHorizontalCardBuffer({ title: 'Película Prueba 4K', backdropUrl: '', logoUrl: '' }, true);
   assert.ok(Buffer.isBuffer(cardBuf) && cardBuf.length > 2000 && cardBuf[0] === 0xff && cardBuf[1] === 0xd8, 'Must render valid JPEG card via sharp');
+
+  // 7. TeamG Play dual-sync rules (plans, direct Dropbox links, default Netflix series)
+  const tgSync = require('../teamg-play-sync');
+  assert.deepEqual(tgSync.getMovieSectionAndPlans('cine2026'), { mainSection: 'CINE_2026', is4K: false, requiresPlan: ['premium', 'cinefilo'] });
+  assert.deepEqual(tgSync.getMovieSectionAndPlans('cine4k'), { mainSection: 'CINE_4K', is4K: true, requiresPlan: ['premium', 'cinefilo'] });
+  assert.deepEqual(tgSync.getMovieSectionAndPlans('cinegenero'), { mainSection: 'POR_GENERO', is4K: false, requiresPlan: ['premium', 'cinefilo', 'estandar', 'sports'] });
+
+  const tgDocs = [];
+  const fakeCol = {
+    find: () => ({ toArray: async () => tgDocs }),
+    findOne: async (q) => tgDocs.find(d => (!q.tipo || d.tipo === q.tipo) && (!q.url || d.url === q.url)) || null,
+    insertOne: async (d) => { const doc = { ...d, _id: 'tg_' + (tgDocs.length + 1) }; tgDocs.push(doc); return { insertedId: doc._id }; },
+    updateOne: async (q, u) => { const doc = tgDocs.find(d => d._id === q._id); if (doc && u.$set) Object.assign(doc, u.$set); return { matchedCount: doc ? 1 : 0 }; }
+  };
+  const mRes = await tgSync.syncMovieToTeamGPlay({
+    cfg: {},
+    routeKind: 'cinegenero',
+    meta: { title: 'Prueba Género', year: '2026' },
+    directDropboxUrl: 'https://dl.dropbox.com/scl/fi/abc/prueba.mkv?rlkey=123',
+    collectionOverride: fakeCol
+  });
+  assert.equal(mRes.ok, true);
+  assert.deepEqual(tgDocs[0].requiresPlan, ['premium', 'cinefilo', 'estandar', 'sports']);
+  assert.equal(tgDocs[0].url, 'https://dl.dropbox.com/scl/fi/abc/prueba.mkv?rlkey=123');
+
+  const sRes = await tgSync.syncEpisodesToTeamGPlay({
+    cfg: {},
+    topFolder: 'SERIES',
+    seriesFolder: 'Serie Nueva Test',
+    episodeItems: [{ isTrailer: false, season: 1, episode: 1, chapterTitle: 'Piloto', directDropboxUrl: 'https://dl.dropbox.com/scl/fi/s1/e1.mkv?rlkey=1' }],
+    tmdbSeries: { title: 'Serie Nueva Test' },
+    helpers: autosync,
+    collectionOverride: fakeCol
+  });
+  assert.equal(sRes.created, true);
+  assert.equal(tgDocs[1].subcategoria, 'Netflix');
+  assert.deepEqual(tgDocs[1].requiresPlan, ['premium', 'cinefilo']);
+  assert.equal(tgDocs[1].seasons[0].chapters[0].title, 'Piloto');
+
   console.log('dropbox-autosync.test.js PASSED (card bytes:', cardBuf.length + ')');
 })();
