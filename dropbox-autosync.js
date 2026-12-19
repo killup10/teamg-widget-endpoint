@@ -820,6 +820,26 @@ function classifyDropboxEntry(entry, watchPath) {
   return null;
 }
 
+function stringSimilarity(a, b) {
+  if (!a || !b) return 0;
+  if (a === b) return 1;
+  const la = a.length, lb = b.length;
+  const maxLen = Math.max(la, lb);
+  if (maxLen === 0) return 1;
+  const prev = new Array(lb + 1);
+  const curr = new Array(lb + 1);
+  for (let j = 0; j <= lb; j++) prev[j] = j;
+  for (let i = 1; i <= la; i++) {
+    curr[0] = i;
+    for (let j = 1; j <= lb; j++) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      curr[j] = Math.min(prev[j] + 1, curr[j - 1] + 1, prev[j - 1] + cost);
+    }
+    for (let j = 0; j <= lb; j++) prev[j] = curr[j];
+  }
+  return 1 - (prev[lb] / maxLen);
+}
+
 async function findExistingSeriesAcrossPlaylists(apiCall, candidatePlaylistIds, seriesFolderName, savedMappings) {
   const sKey = strictSeriesKey(seriesFolderName);
   const lKey = looseSeriesKey(seriesFolderName);
@@ -839,6 +859,8 @@ async function findExistingSeriesAcrossPlaylists(apiCall, candidatePlaylistIds, 
   }
 
   let looseMatch = null;
+  let fuzzyMatch = null;
+  let bestFuzzyScore = 0.79;
   for (const pid of candidatePlaylistIds) {
     let chData;
     try {
@@ -857,9 +879,16 @@ async function findExistingSeriesAcrossPlaylists(apiCall, candidatePlaylistIds, 
       if (!looseMatch && lKey.length >= 4 && gLoose && gLoose === lKey) {
         looseMatch = { playlistId: pid, groupName: grp, playlistChannels: chData.channels };
       }
+      if (!looseMatch && sKey.length >= 7 && gStrict.length >= 7 && sKey.slice(0, 4) === gStrict.slice(0, 4)) {
+        const sim = stringSimilarity(sKey, gStrict);
+        if (sim > bestFuzzyScore) {
+          bestFuzzyScore = sim;
+          fuzzyMatch = { playlistId: pid, groupName: grp, playlistChannels: chData.channels };
+        }
+      }
     }
   }
-  return looseMatch;
+  return looseMatch || fuzzyMatch;
 }
 
 function formatEpisodeDisplayName(existingGroupChannels, groupName, epInfo, spanishEpTitle) {
@@ -1499,5 +1528,6 @@ module.exports = {
   renderHorizontalCardBuffer,
   isLatinTitle,
   pickBestMovieCandidate,
-  translateEnglishToSpanish
+  translateEnglishToSpanish,
+  stringSimilarity
 };

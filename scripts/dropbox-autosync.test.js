@@ -114,6 +114,14 @@ assert.equal(autosync.mapMovieGenreToGroup([28, 12], 'Accion X', 'cinegenero'), 
   ], 'Kung fu', true);
   assert.equal(picked.id, 1558788);
 
+  assert.ok(
+    autosync.stringSimilarity(
+      autosync.strictSeriesKey('Dexter resureccion'),
+      autosync.strictSeriesKey('Dexter: Resurrection')
+    ) >= 0.85,
+    'Must fuzzy-match minor typos/Spanish vs English spelling'
+  );
+
   const cardBuf = await autosync.renderHorizontalCardBuffer({ title: 'Película Prueba 4K', backdropUrl: '', logoUrl: '' }, true);
   assert.ok(Buffer.isBuffer(cardBuf) && cardBuf.length > 2000 && cardBuf[0] === 0xff && cardBuf[1] === 0xd8, 'Must render valid JPEG card via sharp');
   console.log('dropbox-autosync.test.js PASSED (card bytes:', cardBuf.length + ')');
