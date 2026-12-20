@@ -805,6 +805,50 @@ function renderAutoSyncHomeSection() {
       "</div>"
     : "";
 
+  function formatCompactEpisodeRanges(epList) {
+    if (!epList || !epList.length) return "";
+    var bySeason = {};
+    var seasonOrder = [];
+    var plainEps = [];
+    var others = [];
+    epList.forEach(function(lbl) {
+      var s = String(lbl || "").trim();
+      var m = s.match(/^T(\d+)\s*E(\d+)$/i);
+      if (m) {
+        var sn = parseInt(m[1], 10), en = parseInt(m[2], 10);
+        if (!bySeason[sn]) { bySeason[sn] = []; seasonOrder.push(sn); }
+        if (bySeason[sn].indexOf(en) === -1) bySeason[sn].push(en);
+        return;
+      }
+      var m2 = s.match(/^Ep\s*(\d+)$/i);
+      if (m2) {
+        var pn = parseInt(m2[1], 10);
+        if (plainEps.indexOf(pn) === -1) plainEps.push(pn);
+        return;
+      }
+      if (s && others.indexOf(s) === -1) others.push(s);
+    });
+    function compactNums(nums, prefix, epPrefix) {
+      nums.sort(function(a, b) { return a - b; });
+      var ranges = [], i = 0;
+      while (i < nums.length) {
+        var start = nums[i], end = start;
+        while (i + 1 < nums.length && nums[i + 1] === end + 1) { end = nums[++i]; }
+        ranges.push(start === end ? (prefix + epPrefix + start) : (prefix + epPrefix + start + "-" + epPrefix + end));
+        i++;
+      }
+      return ranges;
+    }
+    var out = [];
+    seasonOrder.sort(function(a, b) { return a - b; }).forEach(function(sn) {
+      out = out.concat(compactNums(bySeason[sn], "T" + sn + " ", "E"));
+    });
+    if (plainEps.length) {
+      out = out.concat(compactNums(plainEps, "Ep ", ""));
+    }
+    return out.concat(others).join(", ");
+  }
+
   var rawHist = Array.isArray(AUTOSYNC.recentHistory) ? AUTOSYNC.recentHistory : [];
   var hist = [];
   var histMap = {};
@@ -818,18 +862,19 @@ function renderAutoSyncHomeSection() {
         parts.forEach(function(p) {
           if (prev._eps.indexOf(p) === -1) prev._eps.push(p);
         });
-        prev.episodeLabel = prev._eps.join(", ");
+        prev.episodeLabel = formatCompactEpisodeRanges(prev._eps);
       }
     } else {
+      var epsArr = it.episodeLabel ? String(it.episodeLabel).split(/\s*,\s*/).filter(Boolean) : [];
       var clone = {
         at: it.at,
         kind: it.kind,
         title: it.title,
-        episodeLabel: it.episodeLabel || "",
+        episodeLabel: epsArr.length ? formatCompactEpisodeRanges(epsArr) : "",
         playlistName: it.playlistName,
         group: it.group,
         proxyUrl: it.proxyUrl,
-        _eps: it.episodeLabel ? String(it.episodeLabel).split(/\s*,\s*/).filter(Boolean) : []
+        _eps: epsArr
       };
       histMap[k] = clone;
       hist.push(clone);
