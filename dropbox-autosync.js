@@ -887,10 +887,14 @@ async function findExistingSeriesAcrossPlaylists(apiCall, candidatePlaylistIds, 
         looseMatch = { playlistId: pid, groupName: grp, playlistChannels: chData.channels };
       }
       if (!looseMatch && sKey.length >= 7 && gStrict.length >= 7 && sKey.slice(0, 4) === gStrict.slice(0, 4)) {
-        const sim = stringSimilarity(sKey, gStrict);
-        if (sim > bestFuzzyScore) {
-          bestFuzzyScore = sim;
-          fuzzyMatch = { playlistId: pid, groupName: grp, playlistChannels: chData.channels };
+        const diffTail = sKey.length > gStrict.length ? sKey.slice(gStrict.length) : gStrict.slice(sKey.length);
+        const isSequelSuffix = (sKey.startsWith(gStrict) || gStrict.startsWith(sKey)) && /^(?:z|gt|super|daima|kai|\d+|i+)$/i.test(diffTail);
+        if (!isSequelSuffix) {
+          const sim = stringSimilarity(sKey, gStrict);
+          if (sim > bestFuzzyScore) {
+            bestFuzzyScore = sim;
+            fuzzyMatch = { playlistId: pid, groupName: grp, playlistChannels: chData.channels };
+          }
         }
       }
     }
@@ -928,6 +932,89 @@ function extractEpisodeSortTuple(name) {
   m = s.match(/\b(?:ep|cap[ií]tulo|episodio)\.?\s*(\d{1,4})/i);
   if (m) return [1, parseInt(m[1], 10)];
   return [999, 9999];
+}
+
+const DBZ_COLLECTION_PLAYLIST_ID = '35b8d62df344f473';
+
+function getDbzSagaTarget(epNum) {
+  if (epNum >= 108 && epNum <= 117) return { group: 'DBZ | Garlick Jr', mode: 'globalCap' };
+  if (epNum >= 118 && epNum <= 139) return { group: 'DBZ | Saga de los Androides', mode: 'localCap', offset: 117 };
+  if (epNum >= 140 && epNum <= 194) return { group: 'DBZ | Saga de Cell', mode: 'order', offset: 139 };
+  if (epNum >= 195 && epNum <= 202) return { group: 'DBZ | TORNEO DEL OTRO MUNDO', mode: 'localCap', offset: 194 };
+  if (epNum >= 203 && epNum <= 209) return { group: 'DBZ | Gran Saiyaman', mode: 'localCap', offset: 202 };
+  if (epNum >= 210 && epNum <= 219) return { group: 'DBZ | El 25 torneo', mode: 'localCap', offset: 209 };
+  return null;
+}
+
+async function replaceDragonBallZEpisodes({ cols, cfg, apiCall, files }) {
+  const chData = await apiCall('/api/ott/admin/playlist/channels', 'GET', {}, { id: DBZ_COLLECTION_PLAYLIST_ID });
+  const channels = Array.isArray(chData.channels) ? [...chData.channels] : [];
+  let replaced = 0;
+  const replacedLabels = [];
+  let lastProxyUrl = '';
+
+  for (const f of files) {
+    const epNum = Number(f.episode) || 0;
+    const target = getDbzSagaTarget(epNum);
+    if (!target) continue;
+
+    const directUrl = await ensurePublicDropboxStreamUrl(cfg, f.fileId || f.pathDisplay);
+    const extMatch = String(f.name || '').match(/\.[a-z0-9]{2,4}$/i);
+    const ext = extMatch ? extMatch[0].toLowerCase() : '.mkv';
+    const slugPath = buildCleanSlug('dbz', String(epNum), ext);
+    const proxyUrl = await registerCloudflareProxySlug(cfg, slugPath, directUrl);
+    lastProxyUrl = proxyUrl;
+
+    let matchedAny = false;
+    if (target.mode === 'globalCap') {
+      const re = new RegExp('\\b(?:cap|ep)\\.?\\s*' + epNum + '\\b', 'i');
+      for (const ch of channels) {
+        if (ch.group === target.group && re.test(ch.name || '')) {
+          ch.url = proxyUrl;
+          matchedAny = true;
+        }
+      }
+    } else if (target.mode === 'localCap') {
+      const localNum = epNum - target.offset;
+      const re = new RegExp('\\b(?:cap|ep)\\.?\\s*' + localNum + '\\b', 'i');
+      for (const ch of channels) {
+        if (ch.group === target.group && re.test(ch.name || '')) {
+          ch.url = proxyUrl;
+          matchedAny = true;
+        }
+      }
+    } else if (target.mode === 'order') {
+      const idxInSaga = epNum - target.offset - 1;
+      const groupChs = channels.filter(c => c.group === target.group);
+      // Match by sequential position (accounting for possible duplicate pairs)
+      const uniqueNames = [];
+      for (const c of groupChs) {
+        if (!uniqueNames.includes(c.name)) uniqueNames.push(c.name);
+      }
+      const targetName = uniqueNames[idxInSaga];
+      if (targetName) {
+        for (const ch of groupChs) {
+          if (ch.name === targetName) {
+            ch.url = proxyUrl;
+            matchedAny = true;
+          }
+        }
+      }
+    }
+
+    if (matchedAny) {
+      replaced++;
+      replacedLabels.push('Ep ' + epNum);
+    }
+  }
+
+  if (replaced > 0) {
+    await apiCall('/api/ott/admin/playlist/save-channels', 'POST', {
+      id: DBZ_COLLECTION_PLAYLIST_ID,
+      channels
+    });
+  }
+  return { replaced, labels: replacedLabels, proxyUrl: lastProxyUrl };
 }
 
 async function publishEpisodesToExistingGroup({ cols, cfg, apiCall, playlistId, groupName, episodeFiles, overrideCovers }) {
@@ -1443,6 +1530,26 @@ async function syncOnce(cols, apiCall) {
       // Process grouped series batches
       for (const [folderKey, batch] of seriesBatches.entries()) {
         const { cls, files } = batch;
+        if (strictSeriesKey(cls.seriesFolder) === 'dragonballz') {
+          const dbzRes = await replaceDragonBallZEpisodes({ cols, cfg, apiCall, files });
+          for (const f of files) {
+            freshState.processedIds[f.fileId] = f.rev;
+          }
+          if (dbzRes.replaced > 0) {
+            episodesPublished += dbzRes.replaced;
+            freshState.recentHistory.unshift({
+              at: new Date().toISOString(),
+              kind: 'series',
+              title: 'Dragon Ball Z (enlaces reemplazados)',
+              episodeLabel: dbzRes.labels.join(', '),
+              playlistId: DBZ_COLLECTION_PLAYLIST_ID,
+              playlistName: 'Dragon Ball Colección',
+              group: 'Dragon Ball Z',
+              proxyUrl: dbzRes.proxyUrl
+            });
+          }
+          continue;
+        }
         const match = await findExistingSeriesAcrossPlaylists(
           apiCall,
           cls.route.candidatePlaylists,

@@ -805,7 +805,36 @@ function renderAutoSyncHomeSection() {
       "</div>"
     : "";
 
-  var hist = Array.isArray(AUTOSYNC.recentHistory) ? AUTOSYNC.recentHistory : [];
+  var rawHist = Array.isArray(AUTOSYNC.recentHistory) ? AUTOSYNC.recentHistory : [];
+  var hist = [];
+  var histMap = {};
+  rawHist.forEach(function(it) {
+    if (!it) return;
+    var k = it.kind === "series" ? ("s:" + (it.playlistId || "") + ":" + (it.group || it.title || "")) : ("m:" + (it.proxyUrl || it.title || Math.random()));
+    if (it.kind === "series" && histMap[k]) {
+      var prev = histMap[k];
+      if (it.episodeLabel) {
+        var parts = String(it.episodeLabel).split(/\s*,\s*/).filter(Boolean);
+        parts.forEach(function(p) {
+          if (prev._eps.indexOf(p) === -1) prev._eps.push(p);
+        });
+        prev.episodeLabel = prev._eps.join(", ");
+      }
+    } else {
+      var clone = {
+        at: it.at,
+        kind: it.kind,
+        title: it.title,
+        episodeLabel: it.episodeLabel || "",
+        playlistName: it.playlistName,
+        group: it.group,
+        proxyUrl: it.proxyUrl,
+        _eps: it.episodeLabel ? String(it.episodeLabel).split(/\s*,\s*/).filter(Boolean) : []
+      };
+      histMap[k] = clone;
+      hist.push(clone);
+    }
+  });
   var histHtml = "";
   if (hist.length > 0) {
     histHtml = "<h4 style='margin:14px 0 6px;'>Últimas subidas automáticas</h4><table><tr><th>Fecha</th><th>Título</th><th>Destino</th><th>Proxy limpio</th></tr>";
