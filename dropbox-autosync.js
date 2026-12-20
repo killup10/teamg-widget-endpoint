@@ -278,8 +278,8 @@ async function saveState(cols, st) {
     tgKeys.slice(tgKeys.length - 4000).forEach(k => { trimmedTg[k] = st.processedTeamGPlayIds[k]; });
     st.processedTeamGPlayIds = trimmedTg;
   }
-  if (Array.isArray(st.recentHistory) && st.recentHistory.length > 40) {
-    st.recentHistory = st.recentHistory.slice(0, 40);
+  if (Array.isArray(st.recentHistory) && st.recentHistory.length > 150) {
+    st.recentHistory = st.recentHistory.slice(0, 150);
   }
   const copy = { ...st };
   delete copy._id;
@@ -1749,7 +1749,7 @@ async function getAdminSummary(cols) {
       episodePreview: (p.episodes || []).slice(0, 8).map(e => e.isTrailer ? 'Tráiler' : (e.episode != null ? `T${e.season || 1} E${e.episode}` : e.name)),
       updatedAt: p.updatedAt
     })),
-    recentHistory: (st.recentHistory || []).slice(0, 15)
+    recentHistory: (st.recentHistory || []).slice(0, 100)
   };
 }
 
