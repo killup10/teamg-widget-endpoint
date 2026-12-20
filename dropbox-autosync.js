@@ -65,7 +65,7 @@ let cachedAccessToken = { token: '', expiresAt: 0 };
 let inProcessRunning = false;
 
 function stripAccents(str) {
-  return String(str || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+  return String(str || '').normalize('NFKD').replace(/[\u0300-\u036f]/g, '');
 }
 
 function normFolderName(str) {
@@ -1500,6 +1500,54 @@ async function syncOnce(cols, apiCall) {
             hintPlaylistId: existingPending.suggestedPlaylistId,
             tmdbId: existingPending.tmdbId
           } : await resolveSeriesTmdb(cfg, cls.seriesFolder).catch(() => null);
+
+          const tmdbMatched = (tmdbHint && tmdbHint.title)
+            ? await findExistingSeriesAcrossPlaylists(apiCall, cls.route.candidatePlaylists, tmdbHint.title, freshState.seriesMappings)
+            : null;
+
+          if (tmdbMatched) {
+            const pub = await publishEpisodesToExistingGroup({
+              cols,
+              cfg,
+              apiCall,
+              playlistId: tmdbMatched.playlistId,
+              groupName: tmdbMatched.groupName,
+              episodeFiles: files
+            });
+            freshState.seriesMappings[strictSeriesKey(cls.seriesFolder)] = {
+              playlistId: tmdbMatched.playlistId,
+              groupName: tmdbMatched.groupName
+            };
+            for (const f of files) {
+              freshState.processedIds[f.fileId] = f.rev;
+            }
+            if (pub.added > 0) {
+              episodesPublished += pub.added;
+              freshState.recentHistory.unshift({
+                at: new Date().toISOString(),
+                kind: 'series',
+                title: tmdbMatched.groupName,
+                episodeLabel: pub.entries.map(e => e._episodeLabel).join(', '),
+                playlistId: tmdbMatched.playlistId,
+                playlistName: plNameById.get(String(tmdbMatched.playlistId)) || '',
+                group: tmdbMatched.groupName,
+                proxyUrl: pub.entries[0].url
+              });
+            }
+            try {
+              await syncSeriesBatchToTeamGPlay({
+                cfg,
+                state: freshState,
+                topFolder: cls.topFolder,
+                seriesFolder: tmdbMatched.groupName || cls.seriesFolder,
+                files,
+                tmdbSeries: tmdbHint
+              });
+            } catch (tgErr) {
+              console.warn('[TeamGPlay Sync] Series warning:', tgErr && tgErr.message);
+            }
+            continue;
+          }
 
           try {
             await syncSeriesBatchToTeamGPlay({

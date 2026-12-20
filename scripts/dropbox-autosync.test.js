@@ -103,7 +103,17 @@ assert.equal(autosync.mapMovieGenreToGroup([28, 12], 'Accion X', 'cinegenero'), 
   assert.equal(st.ok, true);
   assert.equal(st.configured, true);
   const serialized = JSON.stringify(st);
+  assert.equal(
+    autosync.strictSeriesKey('Ranma ½'),
+    autosync.strictSeriesKey('Ranma 1/2'),
+    'Must normalize Unicode fractions like ½ to match 1/2'
+  );
   assert.ok(!serialized.includes('tok_secret_never_leak'), 'Must never leak Dropbox token');
+  assert.equal(
+    autosync.strictSeriesKey('Ranma ½'),
+    autosync.strictSeriesKey('Ranma 1/2'),
+    'Must normalize Unicode fractions like ½ to match 1/2'
+  );
   assert.ok(!serialized.includes('cf_secret_never_leak'), 'Must never leak Cloudflare token');
 
   assert.equal(autosync.isLatinTitle('El crucero de los ladrones'), true);
@@ -114,6 +124,11 @@ assert.equal(autosync.mapMovieGenreToGroup([28, 12], 'Accion X', 'cinegenero'), 
   ], 'Kung fu', true);
   assert.equal(picked.id, 1558788);
 
+  assert.equal(
+    autosync.strictSeriesKey('Ranma ½'),
+    autosync.strictSeriesKey('Ranma 1/2'),
+    'Must normalize Unicode fractions like ½ to match 1/2'
+  );
   assert.ok(
     autosync.stringSimilarity(
       autosync.strictSeriesKey('Dexter resureccion'),
@@ -123,6 +138,11 @@ assert.equal(autosync.mapMovieGenreToGroup([28, 12], 'Accion X', 'cinegenero'), 
   );
 
   const cardBuf = await autosync.renderHorizontalCardBuffer({ title: 'Película Prueba 4K', backdropUrl: '', logoUrl: '' }, true);
+  assert.equal(
+    autosync.strictSeriesKey('Ranma ½'),
+    autosync.strictSeriesKey('Ranma 1/2'),
+    'Must normalize Unicode fractions like ½ to match 1/2'
+  );
   assert.ok(Buffer.isBuffer(cardBuf) && cardBuf.length > 2000 && cardBuf[0] === 0xff && cardBuf[1] === 0xd8, 'Must render valid JPEG card via sharp');
 
   // 7. TeamG Play dual-sync rules (plans, direct Dropbox links, default Netflix series)
