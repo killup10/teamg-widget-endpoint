@@ -32,6 +32,10 @@ assert.deepEqual(
   autosync.parseEpisodeFromPath('Tráiler oficial temporada 2.mp4', ''),
   { isTrailer: true, season: 0, episode: 0 }
 );
+assert.deepEqual(
+  autosync.parseEpisodeFromPath('Gantz - 07 [BD-1080p][Lat+ReLat+Cast+Eng+Jap+Subs].mkv', ''),
+  { isTrailer: false, season: 1, episode: 7 }
+);
 
 // 2. Folder classification across movies and series
 const c1 = autosync.classifyDropboxEntry({

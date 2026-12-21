@@ -145,6 +145,19 @@ function parseEpisodeFromPath(filename, parentSubfolder) {
   m = base.match(/(?:^|[\s._-])E(\d{1,3})(?:[\s._-]|$)/i);
   if (m) return { isTrailer: false, season: seasonFromFolder, episode: parseInt(m[1], 10) };
 
+  // Anime/fansub naming: "Gantz - 01 [BD-1080p]...", "Anime - 12 (1080p)"
+  const noBrackets = base.replace(/\[.*?\]|\(.*?\)/g, ' ').replace(/\s+/g, ' ').trim();
+  m = noBrackets.match(/^.+?\s[-–]\s*(\d{1,4})(?:\s[-–].*|\s*$)/);
+  if (m) return { isTrailer: false, season: seasonFromFolder, episode: parseInt(m[1], 10) };
+
+  m = noBrackets.match(/^.+\s(\d{1,4})$/);
+  if (m) {
+    const num = parseInt(m[1], 10);
+    if (num > 0 && (num < 1900 || num > 2099)) {
+      return { isTrailer: false, season: seasonFromFolder, episode: num };
+    }
+  }
+
   return { isTrailer: false, season: seasonFromFolder, episode: null };
 }
 
@@ -565,13 +578,26 @@ async function resolveMovieTmdb(cfg, rawFilename, opts = {}) {
 
 async function resolveSeriesTmdb(cfg, seriesTitleQuery) {
   const cleaned = cleanMovieFilename(seriesTitleQuery);
+  const queries = [cleaned.title];
+  const strippedStage = cleaned.title
+    .replace(/\b(?:1st|2nd|3rd|\d+(?:st|nd|rd|th))?\s*stage\b/gi, ' ')
+    .replace(/\b(?:parte|part|arc|arco|temporada|season)\s*\d*\b/gi, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (strippedStage && strippedStage.toLowerCase() !== cleaned.title.toLowerCase()) {
+    queries.push(strippedStage);
+  }
   let found = null;
-  for (const lang of ['es-MX', 'es-ES', 'en-US']) {
-    const data = await tmdbGet(cfg, '/search/tv', { query: cleaned.title, language: lang, include_adult: 'false' });
-    if (data && Array.isArray(data.results) && data.results.length > 0) {
-      found = data.results[0];
-      break;
+  for (const q of queries) {
+    if (!q) continue;
+    for (const lang of ['es-MX', 'es-ES', 'en-US']) {
+      const data = await tmdbGet(cfg, '/search/tv', { query: q, language: lang, include_adult: 'false' });
+      if (data && Array.isArray(data.results) && data.results.length > 0) {
+        found = data.results[0];
+        break;
+      }
     }
+    if (found) break;
   }
   if (!found) return null;
   const [detailsMx, images] = await Promise.all([
@@ -1254,10 +1280,11 @@ async function syncSeriesBatchToTeamGPlay({ cfg, state, topFolder, seriesFolder,
   });
 
   const episodeItems = [];
+  let autoEpFallback = 1;
   for (const f of sorted) {
     const directDropboxUrl = await ensurePublicDropboxStreamUrl(cfg, f.fileId || f.pathDisplay);
     const season = f.season || 1;
-    const episode = f.episode || 1;
+    const episode = f.episode != null ? f.episode : autoEpFallback++;
     const esEpTitle = (!f.isTrailer && tmdbId)
       ? await getTmdbEpisodeSpanishName(cfg, tmdbId, season, episode)
       : '';
