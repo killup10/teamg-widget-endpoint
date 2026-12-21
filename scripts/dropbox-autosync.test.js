@@ -183,5 +183,12 @@ assert.equal(autosync.mapMovieGenreToGroup([28, 12], 'Accion X', 'cinegenero'), 
   assert.deepEqual(tgDocs[1].requiresPlan, ['premium', 'cinefilo']);
   assert.equal(tgDocs[1].seasons[0].chapters[0].title, 'Piloto');
 
+  const sortedChs = tgSync.sortTeamGSeasonChapters([
+    { title: 'Episodio 21', url: 'https://dl.dropbox.com/scl/fi/a/S04E21.mkv' },
+    { title: 'Episodio 28', url: 'https://dl.dropbox.com/scl/fi/b/S04E28.mkv' },
+    { title: 'Episodio 20', url: 'https://dl.dropbox.com/scl/fi/c/S04E20.mkv' }
+  ]);
+  assert.deepEqual(sortedChs.map(c => c.title), ['Episodio 20', 'Episodio 21', 'Episodio 28']);
+
   console.log('dropbox-autosync.test.js PASSED (card bytes:', cardBuf.length + ')');
 })();

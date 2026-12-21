@@ -1116,14 +1116,42 @@ async function publishEpisodesToExistingGroup({ cols, cfg, apiCall, playlistId, 
     adult: e.adult
   }));
 
-  // Insert right after the last channel of the same group (or at end if new group)
-  let lastGroupIdx = -1;
-  for (let i = 0; i < channels.length; i++) {
-    if (channels[i].group === groupName) lastGroupIdx = i;
-  }
-  if (lastGroupIdx >= 0) {
-    channels.splice(lastGroupIdx + 1, 0, ...cleanToInsert);
+  // Insert right after the last channel of the same group (or at end if new group),
+  // and keep episodes within that group sorted strictly by (season, episode)
+  const firstGroupIdx = channels.findIndex(c => c.group === groupName);
+  if (firstGroupIdx >= 0) {
+    const groupSlice = [];
+    const othersBefore = [];
+    const othersAfter = [];
+    let seenGroup = false;
+    let lastIdx = -1;
+    for (let i = 0; i < channels.length; i++) {
+      if (channels[i].group === groupName) {
+        seenGroup = true;
+        lastIdx = i;
+        groupSlice.push(channels[i]);
+      } else if (!seenGroup) {
+        othersBefore.push(channels[i]);
+      } else {
+        othersAfter.push(channels[i]);
+      }
+    }
+    groupSlice.push(...cleanToInsert);
+    groupSlice.sort((a, b) => {
+      const [sa, ea] = extractEpisodeSortTuple(a.name);
+      const [sb, eb] = extractEpisodeSortTuple(b.name);
+      if (sa !== sb) return sa - sb;
+      return ea - eb;
+    });
+    channels.length = 0;
+    channels.push(...othersBefore, ...groupSlice, ...othersAfter);
   } else {
+    cleanToInsert.sort((a, b) => {
+      const [sa, ea] = extractEpisodeSortTuple(a.name);
+      const [sb, eb] = extractEpisodeSortTuple(b.name);
+      if (sa !== sb) return sa - sb;
+      return ea - eb;
+    });
     channels.push(...cleanToInsert);
   }
 

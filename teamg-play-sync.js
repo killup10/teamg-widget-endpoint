@@ -253,6 +253,29 @@ function findMatchingTeamGSeries(existingDocs, folderName, tmdbId, helpers) {
   return best;
 }
 
+function extractTeamGChapterOrder(ch) {
+  const url = String((ch && ch.url) || '');
+  let m = url.match(/(?:S|T)\d{1,2}[\s._-]*E(\d{1,4})/i) || url.match(/\d{1,2}x(\d{1,4})/i);
+  if (m) return parseInt(m[1], 10);
+  const title = String((ch && ch.title) || '');
+  m = title.match(/\b(?:episodio|cap[ií]tulo|ep\.?)\s*(\d{1,4})\b/i);
+  if (m) return parseInt(m[1], 10);
+  return null;
+}
+
+function sortTeamGSeasonChapters(chapters) {
+  if (!Array.isArray(chapters) || chapters.length <= 1) return chapters;
+  return chapters
+    .map((ch, idx) => ({ ch, idx, ep: extractTeamGChapterOrder(ch) }))
+    .sort((a, b) => {
+      if (a.ep != null && b.ep != null && a.ep !== b.ep) return a.ep - b.ep;
+      if (a.ep != null && b.ep == null) return 1;
+      if (a.ep == null && b.ep != null) return -1;
+      return a.idx - b.idx;
+    })
+    .map(x => x.ch);
+}
+
 async function syncEpisodesToTeamGPlay({ cfg, topFolder, seriesFolder, episodeItems, tmdbSeries, helpers, collectionOverride }) {
   const col = collectionOverride || await getTeamGVideosCollection();
   if (!col) return { skipped: 'no-db' };
@@ -306,6 +329,7 @@ async function syncEpisodesToTeamGPlay({ cfg, topFolder, seriesFolder, episodeIt
         duration: '0:00',
         description: ''
       });
+      seasonObj.chapters = sortTeamGSeasonChapters(seasonObj.chapters);
       added++;
     }
 
@@ -407,5 +431,6 @@ module.exports = {
   syncEpisodesToTeamGPlay,
   getMovieSectionAndPlans,
   mapFolderToTeamGPlaySeriesType,
-  findMatchingTeamGSeries
+  findMatchingTeamGSeries,
+  sortTeamGSeasonChapters
 };
