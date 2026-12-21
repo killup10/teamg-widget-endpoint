@@ -632,6 +632,21 @@ async function translateEnglishToSpanish(text) {
   return src;
 }
 
+function extractEpisodeTitleFromFilename(filename) {
+  const base = String(filename || '').replace(/\.[a-z0-9]{2,4}$/i, '').trim();
+  const m = base.match(/(?:S\d{1,2}[\s._-]*E\d{1,3}|T\d{1,2}[\s._-]*E\d{1,3}|\d{1,2}x\d{1,3})[\s._-]+(.+)$/i);
+  if (!m || !m[1]) return '';
+  let title = m[1]
+    .replace(/[\s._-]+E\d{1,3}$/i, '')
+    .replace(/\[.*?\]|\(.*?\)/g, ' ')
+    .replace(/\b(?:2160p|1080p|720p|480p|4k|uhd|fhd|hd|web[-\s.]?dl|webrip|bluray|brrip|x264|x265|h264|h265|hevc|dual|latino|lat|castellano|cast|subtitulado|sub)\b/gi, ' ')
+    .replace(/[._]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!title || /^\d+$/.test(title)) return '';
+  return title;
+}
+
 async function getTmdbEpisodeSpanishName(cfg, tmdbId, season, episode) {
   if (!cfg.tmdbToken || !tmdbId || !season || !episode) return '';
   const genericRe = /^(?:episodio|episode|cap[ií]tulo|ep\.?)\s*\d+$/i;
@@ -1080,7 +1095,8 @@ async function publishEpisodesToExistingGroup({ cols, cfg, apiCall, playlistId, 
     const esEpTitle = (!epInfo.isTrailer && tmdbId)
       ? await getTmdbEpisodeSpanishName(cfg, tmdbId, epInfo.season, epInfo.episode)
       : '';
-    const displayName = formatEpisodeDisplayName(groupChannels, groupName, epInfo, esEpTitle);
+    const finalEpTitle = esEpTitle || (!epInfo.isTrailer ? extractEpisodeTitleFromFilename(f.name) : '');
+    const displayName = formatEpisodeDisplayName(groupChannels, groupName, epInfo, finalEpTitle);
 
     newEntries.push({
       name: displayName,
@@ -1245,11 +1261,12 @@ async function syncSeriesBatchToTeamGPlay({ cfg, state, topFolder, seriesFolder,
     const esEpTitle = (!f.isTrailer && tmdbId)
       ? await getTmdbEpisodeSpanishName(cfg, tmdbId, season, episode)
       : '';
+    const finalEpTitle = esEpTitle || (!f.isTrailer ? extractEpisodeTitleFromFilename(f.name) : '');
     episodeItems.push({
       isTrailer: Boolean(f.isTrailer),
       season,
       episode,
-      chapterTitle: f.isTrailer ? 'Tráiler' : (esEpTitle || ('Episodio ' + episode)),
+      chapterTitle: f.isTrailer ? 'Tráiler' : (finalEpTitle || ('Episodio ' + episode)),
       directDropboxUrl
     });
   }
@@ -1803,5 +1820,6 @@ module.exports = {
   isLatinTitle,
   pickBestMovieCandidate,
   translateEnglishToSpanish,
-  stringSimilarity
+  stringSimilarity,
+  extractEpisodeTitleFromFilename
 };

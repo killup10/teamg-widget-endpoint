@@ -183,6 +183,11 @@ assert.equal(autosync.mapMovieGenreToGroup([28, 12], 'Accion X', 'cinegenero'), 
   assert.deepEqual(tgDocs[1].requiresPlan, ['premium', 'cinefilo']);
   assert.equal(tgDocs[1].seasons[0].chapters[0].title, 'Piloto');
 
+  assert.equal(
+    autosync.extractEpisodeTitleFromFilename('Sin.senos.si.hay.paraiso.2016.S04E20.Una.nueva.esperanza.E20.mkv'),
+    'Una nueva esperanza'
+  );
+
   const sortedChs = tgSync.sortTeamGSeasonChapters([
     { title: 'Episodio 21', url: 'https://dl.dropbox.com/scl/fi/a/S04E21.mkv' },
     { title: 'Episodio 28', url: 'https://dl.dropbox.com/scl/fi/b/S04E28.mkv' },
