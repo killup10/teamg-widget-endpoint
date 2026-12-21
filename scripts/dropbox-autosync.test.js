@@ -189,9 +189,9 @@ assert.equal(autosync.mapMovieGenreToGroup([28, 12], 'Accion X', 'cinegenero'), 
   );
 
   const sortedChs = tgSync.sortTeamGSeasonChapters([
-    { title: 'Episodio 21', url: 'https://dl.dropbox.com/scl/fi/a/S04E21.mkv' },
-    { title: 'Episodio 28', url: 'https://dl.dropbox.com/scl/fi/b/S04E28.mkv' },
-    { title: 'Episodio 20', url: 'https://dl.dropbox.com/scl/fi/c/S04E20.mkv' }
+    { title: 'Episodio 21', url: 'https://dl.dropbox.com/scl/fi/8599x8abc/S04E21.mkv?rlkey=1' },
+    { title: 'Episodio 28', url: 'https://dl.dropbox.com/scl/fi/99x1xyz/S04E28.mkv?rlkey=2' },
+    { title: 'Episodio 20', url: 'https://dl.dropbox.com/scl/fi/71x1def/S04E20.mkv?rlkey=3' }
   ]);
   assert.deepEqual(sortedChs.map(c => c.title), ['Episodio 20', 'Episodio 21', 'Episodio 28']);
 
