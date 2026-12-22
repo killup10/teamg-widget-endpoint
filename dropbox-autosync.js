@@ -136,6 +136,15 @@ function parseEpisodeFromPath(filename, parentSubfolder) {
   if (m) return { isTrailer: false, season: parseInt(m[1], 10), episode: parseInt(m[2], 10) };
 
   let seasonFromFolder = 1;
+  const stageCheck = `${parentSubfolder || ''} ${base}`;
+  const stageMatch = stageCheck.match(/\b(?:(\d{1,2})(?:st|nd|rd|th)?\s*stage|stage\s*(\d{1,2}))\b/i);
+  if (stageMatch) {
+    seasonFromFolder = parseInt(stageMatch[1] || stageMatch[2], 10);
+  } else if (/\bsecond\s*stage\b/i.test(stageCheck)) {
+    seasonFromFolder = 2;
+  } else if (/\bfirst\s*stage\b/i.test(stageCheck)) {
+    seasonFromFolder = 1;
+  }
   if (parentSubfolder) {
     const sm = String(parentSubfolder).match(/(?:temporada|season|temp|t|s)\s*(\d{1,2})/i);
     if (sm) seasonFromFolder = parseInt(sm[1], 10);

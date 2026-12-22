@@ -240,6 +240,8 @@ assert.equal(autosync.mapMovieGenreToGroup([28, 12], 'Accion X', 'cinegenero'), 
   }, '/TeamG Store');
   assert.equal(subCls.kind, 'series');
   assert.equal(subCls.seriesFolder, 'Gantz Stage');
+  assert.deepEqual(autosync.parseEpisodeFromPath('Gantz 2nd Stage - 05 [BD-1080p].mkv', ''), { isTrailer: false, season: 2, episode: 5 });
+  assert.deepEqual(autosync.parseEpisodeFromPath('Gantz - 03 [BD-1080p].mkv', 'Stage 1'), { isTrailer: false, season: 1, episode: 3 });
 
   console.log('dropbox-autosync.test.js PASSED (card bytes:', cardBuf.length + ')');
 })();
