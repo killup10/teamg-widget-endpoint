@@ -157,10 +157,36 @@ function companionSubtitleExists(mkvPath) {
   return '';
 }
 
+function isWindowsOnlineOnly(filePath) {
+  if (process.platform !== 'win32') return false;
+  const escaped = String(filePath || '').replace(/'/g, "''");
+  const ps = `try { $a = [int](Get-Item -LiteralPath '${escaped}' -ErrorAction Stop).Attributes; if (($a -band 0x441000) -ne 0) { '1' } else { '0' } } catch { '1' }`;
+  const r = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], {
+    encoding: 'utf8',
+    windowsHide: true
+  });
+  return String(r.stdout || '').trim() !== '0';
+}
+
+function listLocalMkvFilesWindows(targetPath) {
+  const escaped = String(targetPath || '').replace(/'/g, "''");
+  const ps = `[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; Get-ChildItem -LiteralPath '${escaped}' -Recurse -File -Filter '*.mkv' -ErrorAction SilentlyContinue | Where-Object { (([int]$_.Attributes) -band 0x441000) -eq 0 } | ForEach-Object { $_.FullName }`;
+  const r = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], {
+    encoding: 'utf8',
+    maxBuffer: 32 * 1024 * 1024,
+    windowsHide: true
+  });
+  if (r.status !== 0) return null;
+  return String(r.stdout || '').split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+}
+
 function extractMkvSubtitle(mkvPath, options = {}) {
   const { force = false, spanishOnly = true } = options;
   if (!fs.existsSync(MKVMERGE_EXE) || !fs.existsSync(MKVEXTRACT_EXE)) {
     throw new Error(`MKVToolNix no encontrado en ${DEFAULT_MKVTOOLNIX_DIR}`);
+  }
+  if (isWindowsOnlineOnly(mkvPath)) {
+    return { status: 'skipped_online_only', mkvPath };
   }
   if (!force) {
     const existing = companionSubtitleExists(mkvPath);
@@ -234,8 +260,12 @@ function walkMkvFiles(targetPath) {
   if (!fs.existsSync(targetPath)) return out;
   const st = fs.statSync(targetPath);
   if (st.isFile()) {
-    if (/\.mkv$/i.test(targetPath)) out.push(targetPath);
+    if (/\.mkv$/i.test(targetPath) && !isWindowsOnlineOnly(targetPath)) out.push(targetPath);
     return out;
+  }
+  if (process.platform === 'win32') {
+    const winList = listLocalMkvFilesWindows(targetPath);
+    if (Array.isArray(winList)) return winList;
   }
   const entries = fs.readdirSync(targetPath, { withFileTypes: true });
   for (const ent of entries) {
@@ -250,27 +280,55 @@ function walkMkvFiles(targetPath) {
   return out;
 }
 
+function logBatchResult(f, res) {
+  if (res.status === 'extracted') {
+    console.log(`[OK] ${path.basename(f)} -> ${path.basename(res.outPath)} (Track ${res.trackId}: ${res.trackName || res.language})`);
+  } else if (res.status === 'skipped_exists') {
+    console.log(`[SKIP] ${path.basename(f)} (ya tiene ${path.basename(res.outPath)})`);
+  } else if (res.status === 'skipped_online_only') {
+    console.log(`[NUBE] ${path.basename(f)} (solo en línea, omitido sin descargar)`);
+  } else if (res.status === 'no_text_subtitles' || res.status === 'no_spanish_subtitles') {
+    console.log(`[SIN SUB ESP] ${path.basename(f)} (${res.status})`);
+  } else {
+    console.error(`[ERROR] ${path.basename(f)}: ${res.error}`);
+  }
+}
+
 function runBatch(targetPath, options) {
   const files = walkMkvFiles(targetPath);
   const summary = { total: files.length, extracted: 0, skipped: 0, noSubs: 0, errors: 0, results: [] };
   for (const f of files) {
     const res = extractMkvSubtitle(f, options);
     summary.results.push(res);
-    if (res.status === 'extracted') {
-      summary.extracted++;
-      console.log(`[OK] ${path.basename(f)} -> ${path.basename(res.outPath)} (Track ${res.trackId}: ${res.trackName || res.language})`);
-    } else if (res.status === 'skipped_exists') {
-      summary.skipped++;
-      console.log(`[SKIP] ${path.basename(f)} (ya tiene ${path.basename(res.outPath)})`);
-    } else if (res.status === 'no_text_subtitles' || res.status === 'no_spanish_subtitles') {
-      summary.noSubs++;
-      console.log(`[SIN SUB ESP] ${path.basename(f)} (${res.status})`);
-    } else {
-      summary.errors++;
-      console.error(`[ERROR] ${path.basename(f)}: ${res.error}`);
-    }
+    logBatchResult(f, res);
+    if (res.status === 'extracted') summary.extracted++;
+    else if (res.status === 'skipped_exists' || res.status === 'skipped_online_only') summary.skipped++;
+    else if (res.status === 'no_text_subtitles' || res.status === 'no_spanish_subtitles') summary.noSubs++;
+    else summary.errors++;
   }
   return summary;
+}
+
+function startWatcher(targetPath, options) {
+  const pendingTimers = new Map();
+  console.log(`\nVigilando en segundo plano (0% CPU, solo archivos locales): ${targetPath}`);
+  fs.watch(targetPath, { recursive: true }, (_eventType, filename) => {
+    if (!filename || !/\.mkv$/i.test(filename)) return;
+    const fullPath = path.join(targetPath, filename);
+    if (pendingTimers.has(fullPath)) clearTimeout(pendingTimers.get(fullPath));
+    pendingTimers.set(fullPath, setTimeout(() => {
+      pendingTimers.delete(fullPath);
+      try {
+        if (!fs.existsSync(fullPath)) return;
+        const res = extractMkvSubtitle(fullPath, options);
+        if (res.status !== 'skipped_exists' && res.status !== 'skipped_online_only') {
+          logBatchResult(fullPath, res);
+        }
+      } catch (e) {
+        console.error('[Watch error]', e.message);
+      }
+    }, 5000));
+  });
 }
 
 if (require.main === module) {
@@ -278,20 +336,19 @@ if (require.main === module) {
   const force = args.includes('--force');
   const allowAnyLang = args.includes('--any-lang');
   const watch = args.includes('--watch');
+  const watchOnly = args.includes('--watch-only');
   const target = args.find(a => !a.startsWith('--'));
   if (!target) {
-    console.error('Uso: node scripts/extract-subtitles.js "<carpeta_o_mkv>" [--force] [--any-lang] [--watch]');
+    console.error('Uso: node scripts/extract-subtitles.js "<carpeta_o_mkv>" [--force] [--any-lang] [--watch] [--watch-only]');
     process.exit(1);
   }
   const options = { force, spanishOnly: !allowAnyLang };
-  const summary = runBatch(target, options);
-  console.log(`\nResumen: ${summary.extracted} extraídos, ${summary.skipped} ya existían, ${summary.noSubs} sin subtítulo español, ${summary.errors} errores.`);
-
-  if (watch) {
-    console.log(`\nVigilando carpeta cada 20s para nuevos MKV: ${target}`);
-    setInterval(() => {
-      try { runBatch(target, options); } catch (e) { console.error('[Watch error]', e.message); }
-    }, 20000);
+  if (!watchOnly) {
+    const summary = runBatch(target, options);
+    console.log(`\nResumen: ${summary.extracted} extraídos, ${summary.skipped} omitidos, ${summary.noSubs} sin subtítulo español, ${summary.errors} errores.`);
+  }
+  if (watch || watchOnly) {
+    startWatcher(target, options);
   }
 }
 
