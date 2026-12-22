@@ -824,19 +824,25 @@ function getSubtitleLookupStem(filePath, isSubtitleFile = false) {
 
 async function downloadDropboxTextFile(cfg, filePath, maxBytes = 2 * 1024 * 1024) {
   const token = await getDropboxAccessToken(cfg);
+  const apiArg = JSON.stringify({ path: filePath }).replace(/[\u007f-\uffff]/g, c => '\\u' + ('0000' + c.charCodeAt(0).toString(16)).slice(-4));
   const headers = {
     'Authorization': 'Bearer ' + token,
-    'Dropbox-API-Arg': JSON.stringify({ path: filePath })
+    'Dropbox-API-Arg': apiArg
   };
   if (cfg.dropboxRootNs) {
     headers['Dropbox-API-Path-Root'] = JSON.stringify({ '.tag': 'root', 'root': String(cfg.dropboxRootNs) });
   }
-  const res = await fetchWithTimeout('https://content.dropboxapi.com/2/files/download', {
+  let res = await fetchWithTimeout('https://content.dropboxapi.com/2/files/download', {
     method: 'POST',
     headers
   }, 25000);
   if (!res.ok) {
-    throw new Error('Error descargando subtítulo de Dropbox (' + res.status + ')');
+    // Fallback via sharing link when app does not have files.content.read scope
+    const directUrl = await ensurePublicDropboxStreamUrl(cfg, filePath);
+    res = await fetchWithTimeout(directUrl, { method: 'GET' }, 25000);
+    if (!res.ok) {
+      throw new Error('Error descargando subtítulo de Dropbox (' + res.status + ')');
+    }
   }
   const buf = Buffer.from(await res.arrayBuffer());
   if (buf.length > maxBytes) {
@@ -2065,5 +2071,7 @@ module.exports = {
   stringSimilarity,
   extractEpisodeTitleFromFilename,
   getSubtitleLookupStem,
-  classifySubtitleEntry
+  classifySubtitleEntry,
+  storeSubtitleFromDropbox,
+  attachLateSubtitleToExistingChannel
 };
