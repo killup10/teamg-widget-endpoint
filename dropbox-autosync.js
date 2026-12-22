@@ -130,6 +130,10 @@ function parseEpisodeFromPath(filename, parentSubfolder) {
   m = base.match(/(?:^|[^a-z0-9])(\d{1,2})x(\d{1,3})(?:[^a-z0-9]|$)/i);
   if (m) return { isTrailer: false, season: parseInt(m[1], 10), episode: parseInt(m[2], 10) };
 
+  // Suffix-glued season/episode like "M40DKEHLSKES8287BCS1X1"
+  m = base.match(/S(\d{1,2})X(\d{1,3})$/i);
+  if (m) return { isTrailer: false, season: parseInt(m[1], 10), episode: parseInt(m[2], 10) };
+
   let seasonFromFolder = 1;
   if (parentSubfolder) {
     const sm = String(parentSubfolder).match(/(?:temporada|season|temp|t|s)\s*(\d{1,2})/i);

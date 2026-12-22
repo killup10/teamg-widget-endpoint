@@ -256,7 +256,7 @@ function findMatchingTeamGSeries(existingDocs, folderName, tmdbId, helpers) {
 function extractTeamGChapterOrder(ch) {
   const rawUrl = String((ch && ch.url) || '').split('?')[0];
   const filename = rawUrl.split('/').pop() || '';
-  let m = filename.match(/(?:S|T)\d{1,2}[\s._-]*E(\d{1,4})/i) || filename.match(/(?:^|[^0-9])\d{1,2}x(\d{1,4})(?:[^0-9]|$)/i);
+  let m = filename.match(/(?:S|T)\d{1,2}[\s._-]*E(\d{1,4})/i) || filename.match(/(?:^|[^0-9])\d{1,2}x(\d{1,4})(?:[^0-9]|$)/i) || filename.match(/S\d{1,2}X(\d{1,4})\.[a-z0-9]{2,4}$/i);
   if (m) return parseInt(m[1], 10);
   const title = String((ch && ch.title) || '');
   m = title.match(/\b(?:episodio|cap[ií]tulo|ep\.?)\s*(\d{1,4})\b/i);
