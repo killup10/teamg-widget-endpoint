@@ -3,6 +3,7 @@ const crypto = require('crypto');
 const https = require('https');
 
 const VIDEO_EXT_RE = /\.(mkv|mp4|ts|m4v|avi|webm|mov)$/i;
+const SUBTITLE_EXT_RE = /\.(srt|vtt)$/i;
 const TEMP_FILE_RE = /(?:^\.|~$|\.(?:part|crdownload|tmp|partial|dropbox|ds_store)$)/i;
 
 // Direct movie folder -> playlist ID
@@ -810,6 +811,168 @@ async function storeIconBuffer(cols, cfg, jpegBytes) {
   return 'https://' + cfg.iconHost + '/api/ott/icon/' + id;
 }
 
+function getSubtitleLookupStem(filePath, isSubtitleFile = false) {
+  const norm = String(filePath || '').trim().toLowerCase();
+  if (!norm) return '';
+  if (isSubtitleFile) {
+    return norm
+      .replace(/\.(?:es|spa|lat|esp|cast|en|eng)\.(srt|vtt)$/i, '')
+      .replace(/\.(srt|vtt)$/i, '');
+  }
+  return norm.replace(/\.[a-z0-9]{2,4}$/i, '');
+}
+
+async function downloadDropboxTextFile(cfg, filePath, maxBytes = 2 * 1024 * 1024) {
+  const token = await getDropboxAccessToken(cfg);
+  const headers = {
+    'Authorization': 'Bearer ' + token,
+    'Dropbox-API-Arg': JSON.stringify({ path: filePath })
+  };
+  if (cfg.dropboxRootNs) {
+    headers['Dropbox-API-Path-Root'] = JSON.stringify({ '.tag': 'root', 'root': String(cfg.dropboxRootNs) });
+  }
+  const res = await fetchWithTimeout('https://content.dropboxapi.com/2/files/download', {
+    method: 'POST',
+    headers
+  }, 25000);
+  if (!res.ok) {
+    throw new Error('Error descargando subtítulo de Dropbox (' + res.status + ')');
+  }
+  const buf = Buffer.from(await res.arrayBuffer());
+  if (buf.length > maxBytes) {
+    throw new Error('Subtítulo demasiado grande (> 2 MB)');
+  }
+  return buf.toString('utf8');
+}
+
+async function storeSubtitleFromDropbox(cols, cfg, subPath) {
+  const rawText = await downloadDropboxTextFile(cfg, subPath);
+  const vttText = require('./subtitle-utils').toVtt(rawText);
+  const id = 'subtitle_' + crypto.createHash('sha256').update(vttText).digest('hex');
+  const existing = await cols.icons.findOne({ _id: id });
+  if (!existing) {
+    try {
+      await cols.icons.insertOne({
+        _id: id,
+        type: 'subtitle',
+        text: vttText,
+        created: new Date().toISOString()
+      });
+    } catch (e) {
+      if (e.code !== 11000) throw e;
+    }
+  }
+  return 'https://' + (cfg.iconHost || 'ott.teamg.store') + '/api/ott/subtitle/' + id + '.vtt';
+}
+
+async function resolveCompanionSubtitleUrl(cols, cfg, videoPath, changedSubtitlesByKey, folderListingCache) {
+  if (!videoPath) return '';
+  const stem = getSubtitleLookupStem(videoPath, false);
+  if (!stem) return '';
+
+  let subEntry = changedSubtitlesByKey && changedSubtitlesByKey.get(stem);
+  if (!subEntry && folderListingCache) {
+    const lastSlash = videoPath.lastIndexOf('/');
+    const parentDir = lastSlash > 0 ? videoPath.slice(0, lastSlash) : '';
+    const parentKey = parentDir.toLowerCase();
+    if (parentDir && !folderListingCache.has(parentKey)) {
+      const subMap = new Map();
+      try {
+        const listRes = await dropboxApi(cfg, '/files/list_folder', { path: parentDir });
+        if (listRes.ok && Array.isArray(listRes.data.entries)) {
+          for (const ent of listRes.data.entries) {
+            if (ent && ent['.tag'] === 'file' && SUBTITLE_EXT_RE.test(ent.name || '') && !TEMP_FILE_RE.test(ent.name || '')) {
+              const sKey = getSubtitleLookupStem(ent.path_display || ent.path_lower, true);
+              if (sKey && !subMap.has(sKey)) subMap.set(sKey, ent);
+            }
+          }
+        }
+      } catch (_) {}
+      folderListingCache.set(parentKey, subMap);
+    }
+    const cachedMap = folderListingCache.get(parentKey);
+    if (cachedMap) subEntry = cachedMap.get(stem);
+  }
+
+  if (!subEntry) return '';
+  try {
+    return await storeSubtitleFromDropbox(cols, cfg, subEntry.id || subEntry.path_display || subEntry.path_lower);
+  } catch (e) {
+    console.warn('[Subtitle Sync] Warning:', e && e.message);
+    return '';
+  }
+}
+
+function classifySubtitleEntry(entry, watchPath) {
+  if (!entry || entry['.tag'] !== 'file') return null;
+  const name = entry.name || '';
+  if (TEMP_FILE_RE.test(name) || !SUBTITLE_EXT_RE.test(name)) return null;
+  if (typeof entry.size === 'number' && entry.size > 2 * 1024 * 1024) return null;
+  const fakeVideoEntry = { ...entry, size: 1024 * 1024, name: name.replace(SUBTITLE_EXT_RE, '.mkv') };
+  const cls = classifyDropboxEntry(fakeVideoEntry, watchPath);
+  if (!cls) return null;
+  return { ...cls, filename: name };
+}
+
+async function attachLateSubtitleToExistingChannel({ cols, cfg, apiCall, subEntry, watchPath, freshState, subtitleUrl }) {
+  const cls = classifySubtitleEntry(subEntry, watchPath);
+  if (!cls || !subtitleUrl) return { updated: false };
+
+  if (cls.kind === 'series') {
+    const match = await findExistingSeriesAcrossPlaylists(
+      apiCall,
+      cls.route.candidatePlaylists,
+      cls.seriesFolder,
+      freshState.seriesMappings
+    );
+    if (!match) return { updated: false };
+    const epParsed = parseEpisodeFromPath(cls.filename, cls.seasonSubfolder);
+    const chData = await apiCall('/api/ott/admin/playlist/channels', 'GET', {}, { id: match.playlistId });
+    const channels = Array.isArray(chData.channels) ? [...chData.channels] : [];
+    let changed = false;
+    for (const c of channels) {
+      if (c.group !== match.groupName) continue;
+      const [s, e] = extractEpisodeSortTuple(c.name);
+      const isMatch = epParsed.isTrailer ? s === 0 : (s === (epParsed.season || 1) && e === (epParsed.episode || 1));
+      if (isMatch) {
+        if (c.subs !== subtitleUrl) {
+          c.subs = subtitleUrl;
+          changed = true;
+        }
+        break;
+      }
+    }
+    if (changed) {
+      await apiCall('/api/ott/admin/playlist/save-channels', 'POST', { id: match.playlistId, channels });
+      return { updated: true, title: match.groupName, playlistId: match.playlistId };
+    }
+    return { updated: false };
+  }
+
+  if (cls.kind === 'movie') {
+    const movieTitle = cleanMovieFilename(cls.filename).title;
+    const targetKey = strictSeriesKey(movieTitle);
+    if (!targetKey) return { updated: false };
+    const chData = await apiCall('/api/ott/admin/playlist/channels', 'GET', {}, { id: cls.route.playlistId });
+    const channels = Array.isArray(chData.channels) ? [...chData.channels] : [];
+    let changed = false;
+    for (const c of channels) {
+      if (strictSeriesKey(c.name) === targetKey) {
+        if (c.subs !== subtitleUrl) {
+          c.subs = subtitleUrl;
+          changed = true;
+        }
+        break;
+      }
+    }
+    if (changed) {
+      await apiCall('/api/ott/admin/playlist/save-channels', 'POST', { id: cls.route.playlistId, channels });
+      return { updated: true, title: movieTitle, playlistId: cls.route.playlistId };
+    }
+  }
+  return { updated: false };
+}
+
 function classifyDropboxEntry(entry, watchPath) {
   if (!entry || entry['.tag'] !== 'file') return null;
   const name = entry.name || '';
@@ -1062,7 +1225,7 @@ async function replaceDragonBallZEpisodes({ cols, cfg, apiCall, files }) {
   return { replaced, labels: replacedLabels, proxyUrl: lastProxyUrl };
 }
 
-async function publishEpisodesToExistingGroup({ cols, cfg, apiCall, playlistId, groupName, episodeFiles, overrideCovers }) {
+async function publishEpisodesToExistingGroup({ cols, cfg, apiCall, playlistId, groupName, episodeFiles, overrideCovers, subtitleCtx }) {
   const chData = await apiCall('/api/ott/admin/playlist/channels', 'GET', {}, { id: playlistId });
   const channels = Array.isArray(chData.channels) ? [...chData.channels] : [];
   const groupChannels = channels.filter(c => c.group === groupName);
@@ -1127,6 +1290,9 @@ async function publishEpisodesToExistingGroup({ cols, cfg, apiCall, playlistId, 
       : '';
     const finalEpTitle = esEpTitle || (!epInfo.isTrailer ? extractEpisodeTitleFromFilename(f.name) : '');
     const displayName = formatEpisodeDisplayName(groupChannels, groupName, epInfo, finalEpTitle);
+    const subsUrl = (!epInfo.isTrailer && subtitleCtx)
+      ? await resolveCompanionSubtitleUrl(cols, cfg, f.pathDisplay || f.pathLower, subtitleCtx.changedSubtitlesByKey, subtitleCtx.folderListingCache)
+      : '';
 
     newEntries.push({
       name: displayName,
@@ -1136,7 +1302,7 @@ async function publishEpisodesToExistingGroup({ cols, cfg, apiCall, playlistId, 
       logo: inheritedLogo,
       seriesLogo,
       seriesPoster,
-      subs: '',
+      subs: subsUrl,
       adult: false,
       _episodeLabel: epInfo.isTrailer ? 'Tráiler' : `T${epInfo.season} E${epInfo.episode}`,
       _fileId: f.fileId,
@@ -1209,7 +1375,7 @@ async function publishEpisodesToExistingGroup({ cols, cfg, apiCall, playlistId, 
   return { added: newEntries.length, entries: newEntries };
 }
 
-async function publishMovieEntry({ cols, cfg, apiCall, entry, route }) {
+async function publishMovieEntry({ cols, cfg, apiCall, entry, route, subtitleCtx }) {
   const directUrl = await ensurePublicDropboxStreamUrl(cfg, entry.id || entry.path_display);
   const extMatch = String(entry.name || '').match(/\.[a-z0-9]{2,4}$/i);
   const ext = extMatch ? extMatch[0].toLowerCase() : '.mkv';
@@ -1236,7 +1402,9 @@ async function publishMovieEntry({ cols, cfg, apiCall, entry, route }) {
     logo: iconUrl,
     seriesLogo: '',
     seriesPoster: '',
-    subs: '',
+    subs: subtitleCtx
+      ? await resolveCompanionSubtitleUrl(cols, cfg, entry.path_display || entry.path_lower, subtitleCtx.changedSubtitlesByKey, subtitleCtx.folderListingCache)
+      : '',
     adult: false
   };
 
@@ -1551,11 +1719,27 @@ async function syncOnce(cols, apiCall) {
       let moviesPublished = 0;
       let episodesPublished = 0;
       const seriesBatches = new Map();
+      const changedSubtitlesByKey = new Map();
+      const changedSubtitlesList = [];
+      const folderListingCache = new Map();
+      const subtitleCtx = { changedSubtitlesByKey, folderListingCache };
 
       for (const entry of changedFiles) {
         const fileId = entry.id || entry.path_lower;
         const rev = entry.rev || '1';
         if (freshState.processedIds[fileId] === rev) continue;
+        if (SUBTITLE_EXT_RE.test(entry.name || '') && !TEMP_FILE_RE.test(entry.name || '')) {
+          const sKey = getSubtitleLookupStem(entry.path_display || entry.path_lower, true);
+          if (sKey && !changedSubtitlesByKey.has(sKey)) changedSubtitlesByKey.set(sKey, entry);
+          changedSubtitlesList.push({ entry, fileId, rev });
+        }
+      }
+
+      for (const entry of changedFiles) {
+        const fileId = entry.id || entry.path_lower;
+        const rev = entry.rev || '1';
+        if (freshState.processedIds[fileId] === rev) continue;
+        if (SUBTITLE_EXT_RE.test(entry.name || '')) continue;
 
         const cls = classifyDropboxEntry(entry, cfg.dropboxWatchPath);
         if (!cls) {
@@ -1564,7 +1748,7 @@ async function syncOnce(cols, apiCall) {
         }
 
         if (cls.kind === 'movie') {
-          const pub = await publishMovieEntry({ cols, cfg, apiCall, entry, route: cls.route });
+          const pub = await publishMovieEntry({ cols, cfg, apiCall, entry, route: cls.route, subtitleCtx });
           freshState.processedIds[fileId] = rev;
           if (!pub.skippedDuplicate) {
             moviesPublished++;
@@ -1640,7 +1824,8 @@ async function syncOnce(cols, apiCall) {
             apiCall,
             playlistId: match.playlistId,
             groupName: match.groupName,
-            episodeFiles: files
+            episodeFiles: files,
+            subtitleCtx
           });
           freshState.seriesMappings[strictSeriesKey(cls.seriesFolder)] = {
             playlistId: match.playlistId,
@@ -1695,7 +1880,8 @@ async function syncOnce(cols, apiCall) {
               apiCall,
               playlistId: tmdbMatched.playlistId,
               groupName: tmdbMatched.groupName,
-              episodeFiles: files
+              episodeFiles: files,
+              subtitleCtx
             });
             freshState.seriesMappings[strictSeriesKey(cls.seriesFolder)] = {
               playlistId: tmdbMatched.playlistId,
@@ -1771,6 +1957,31 @@ async function syncOnce(cols, apiCall) {
             episodes: mergedEpisodes
           };
         }
+      }
+
+      // Attach any newly arrived .srt/.vtt files to already-published movies/episodes
+      for (const subItem of changedSubtitlesList) {
+        try {
+          const subUrl = await storeSubtitleFromDropbox(
+            cols,
+            cfg,
+            subItem.entry.id || subItem.entry.path_display || subItem.entry.path_lower
+          );
+          if (subUrl) {
+            await attachLateSubtitleToExistingChannel({
+              cols,
+              cfg,
+              apiCall,
+              subEntry: subItem.entry,
+              watchPath: cfg.dropboxWatchPath,
+              freshState,
+              subtitleUrl: subUrl
+            });
+          }
+        } catch (subErr) {
+          console.warn('[Subtitle Backfill] Warning:', subErr && subErr.message);
+        }
+        freshState.processedIds[subItem.fileId] = subItem.rev;
       }
 
       freshState.cursor = cursor;
@@ -1852,5 +2063,7 @@ module.exports = {
   pickBestMovieCandidate,
   translateEnglishToSpanish,
   stringSimilarity,
-  extractEpisodeTitleFromFilename
+  extractEpisodeTitleFromFilename,
+  getSubtitleLookupStem,
+  classifySubtitleEntry
 };

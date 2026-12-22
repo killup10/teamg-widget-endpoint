@@ -203,5 +203,31 @@ assert.equal(autosync.mapMovieGenreToGroup([28, 12], 'Accion X', 'cinegenero'), 
   ]);
   assert.deepEqual(sortedChs.map(c => c.title), ['Episodio 20', 'Episodio 21', 'Episodio 28']);
 
+  // 7. Subtitle extractor & companion SRT matching
+  const subExt = require('./extract-subtitles');
+  const pickedTrack = subExt.pickBestSubtitleTrack([
+    { id: 6, type: 'subtitles', codec: 'SubRip/SRT', properties: { language: 'spa', track_name: 'Sub Español [Netflix][Forzados]' } },
+    { id: 7, type: 'subtitles', codec: 'SubRip/SRT', properties: { language: 'spa', track_name: 'Sub Español [Netflix][Oficial]' } },
+    { id: 9, type: 'subtitles', codec: 'SubRip/SRT', properties: { language: 'spa', track_name: 'Sub Castellano [Netflix][Oficial]' } },
+    { id: 11, type: 'subtitles', codec: 'SubRip/SRT', properties: { language: 'eng', track_name: 'Sub English [Oficial]' } }
+  ]);
+  assert.equal(pickedTrack.track.id, 7, 'Must prefer Español Oficial over Forzados and Castellano');
+
+  const assConverted = subExt.convertAssToSrt('Dialogue: 0,0:00:01.25,0:00:04.50,Default,,0,0,0,,{\\i1}Hola\\N{\\i0}Mundo');
+  assert.ok(assConverted.includes('00:00:01,250 --> 00:00:04,500\nHola\nMundo'));
+
+  assert.equal(
+    autosync.getSubtitleLookupStem('/TeamG Store/Animes/Gantz Stage/Gantz - 03.es.srt', true),
+    autosync.getSubtitleLookupStem('/TeamG Store/Animes/Gantz Stage/Gantz - 03.mkv', false)
+  );
+  const subCls = autosync.classifySubtitleEntry({
+    '.tag': 'file',
+    name: 'Gantz - 03.srt',
+    size: 42000,
+    path_display: '/TeamG Store/Animes/Gantz Stage/Varios archivos/Gantz - 03.srt'
+  }, '/TeamG Store');
+  assert.equal(subCls.kind, 'series');
+  assert.equal(subCls.seriesFolder, 'Gantz Stage');
+
   console.log('dropbox-autosync.test.js PASSED (card bytes:', cardBuf.length + ')');
 })();
