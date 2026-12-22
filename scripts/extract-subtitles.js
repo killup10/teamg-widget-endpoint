@@ -55,9 +55,9 @@ function scoreSubtitleTrack(track) {
   else if (lang === 'und' || !lang) score += 50;
   else score -= 200;
 
-  // Preferir Latino / Español neutro sobre Castellano
-  if (/\b(latino|lat|américa|america|mexico|méxico|neutro)\b/i.test(name)) score += 60;
-  if (/\bcastellano\b/i.test(name)) score -= 25;
+  // Preferir siempre Latino / Español neutro sobre Castellano (usar Castellano solo si no hay otro)
+  if (/\b(latino|lat|latam|américa|america|mexico|méxico|neutro)\b/i.test(name) || /(?:es-419|es-mx|lat)/i.test(lang)) score += 150;
+  if (/\b(castellano|cast|espa[ñn]a|spain)\b/i.test(name) || /(?:es-es)/i.test(lang)) score -= 150;
   if (/\b(netflix|oficial|full|completa|completo)\b/i.test(name)) score += 30;
 
   // Evitar forzados / carteles si hay pista completa disponible

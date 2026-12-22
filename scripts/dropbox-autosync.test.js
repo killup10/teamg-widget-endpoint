@@ -213,6 +213,18 @@ assert.equal(autosync.mapMovieGenreToGroup([28, 12], 'Accion X', 'cinegenero'), 
   ]);
   assert.equal(pickedTrack.track.id, 7, 'Must prefer Español Oficial over Forzados and Castellano');
 
+  const pickedLatinoOverCastellano = subExt.pickBestSubtitleTrack([
+    { id: 1, type: 'subtitles', codec: 'SubRip/SRT', properties: { language: 'spa', track_name: 'Castellano [Netflix][Oficial]' } },
+    { id: 2, type: 'subtitles', codec: 'SubStationAlpha', properties: { language: 'spa', track_name: 'Español' } }
+  ]);
+  assert.equal(pickedLatinoOverCastellano.track.id, 2, 'Must prefer generic Español/Latino over Castellano');
+
+  const pickedCastellanoFallback = subExt.pickBestSubtitleTrack([
+    { id: 1, type: 'subtitles', codec: 'SubRip/SRT', properties: { language: 'spa', track_name: 'Castellano [Oficial]' } },
+    { id: 2, type: 'subtitles', codec: 'SubRip/SRT', properties: { language: 'eng', track_name: 'English' } }
+  ]);
+  assert.equal(pickedCastellanoFallback.track.id, 1, 'Must fall back to Castellano when no Latino/neutral Spanish exists');
+
   const assConverted = subExt.convertAssToSrt('Dialogue: 0,0:00:01.25,0:00:04.50,Default,,0,0,0,,{\\i1}Hola\\N{\\i0}Mundo');
   assert.ok(assConverted.includes('00:00:01,250 --> 00:00:04,500\nHola\nMundo'));
 
