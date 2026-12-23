@@ -131,9 +131,15 @@ function parseEpisodeFromPath(filename, parentSubfolder) {
   m = base.match(/(?:^|[^a-z0-9])(\d{1,2})x(\d{1,3})(?:[^a-z0-9]|$)/i);
   if (m) return { isTrailer: false, season: parseInt(m[1], 10), episode: parseInt(m[2], 10) };
 
-  // Suffix-glued season/episode like "M40DKEHLSKES8287BCS1X1"
-  m = base.match(/S(\d{1,2})X(\d{1,3})$/i);
-  if (m) return { isTrailer: false, season: parseInt(m[1], 10), episode: parseInt(m[2], 10) };
+  // Suffix-glued season/episode like "M40DKEHLSKES8287BCS1X1", "TRCKR...BLP1X1", "TRCKR...MG2X20"
+  m = base.match(/[A-Z](\d{1,2})X(\d{1,3})$/i);
+  if (m) {
+    const sNum = parseInt(m[1], 10);
+    const eNum = parseInt(m[2], 10);
+    if (sNum >= 1 && sNum <= 50 && eNum >= 1 && eNum <= 999) {
+      return { isTrailer: false, season: sNum, episode: eNum };
+    }
+  }
 
   let seasonFromFolder = 1;
   const stageCheck = `${parentSubfolder || ''} ${base}`;
