@@ -871,6 +871,7 @@ function renderAutoSyncHomeSection() {
         kind: it.kind,
         title: it.title,
         episodeLabel: epsArr.length ? formatCompactEpisodeRanges(epsArr) : "",
+        playlistId: it.playlistId || "",
         playlistName: it.playlistName,
         group: it.group,
         proxyUrl: it.proxyUrl,
@@ -880,12 +881,13 @@ function renderAutoSyncHomeSection() {
       hist.push(clone);
     }
   });
+  window._AUTOSYNC_HIST_ROWS = hist;
   var histHtml = "";
   if (hist.length > 0) {
     histHtml = "<h4 style='margin:14px 0 6px;'>Últimas subidas automáticas</h4><table><tr><th>Fecha</th><th>Título</th><th>Destino</th><th>Proxy limpio</th></tr>";
-    hist.forEach(function(it) {
+    hist.forEach(function(it, idx) {
       var label = esc(it.title || "") + (it.episodeLabel ? (" <span class='small'>(" + esc(it.episodeLabel) + ")</span>") : "");
-      histHtml += "<tr><td class='small'>" + esc(formatLimaDateTime(it.at)) + "</td><td><b>" + label + "</b></td><td class='small'>" + esc(it.playlistName || "") + " · " + esc(it.group || "") + "</td><td class='small'><a href='" + esc(it.proxyUrl || "#") + "' target='_blank' rel='noopener'>" + esc(it.proxyUrl || "") + "</a></td></tr>";
+      histHtml += "<tr><td class='small'>" + esc(formatLimaDateTime(it.at)) + "</td><td><b>" + label + "</b></td><td class='small' data-hist-dest-cell='" + idx + "'>" + esc(it.playlistName || "") + " · " + esc(it.group || "") + " <button type='button' class='plain' data-hist-edit='" + idx + "' style='padding:1px 6px;font-size:11px;margin-left:4px;' title='Editar destino'>✏️</button></td><td class='small'><a href='" + esc(it.proxyUrl || "#") + "' target='_blank' rel='noopener'>" + esc(it.proxyUrl || "") + "</a></td></tr>";
     });
     histHtml += "</table>";
   } else {
@@ -968,6 +970,128 @@ function bindAutoSyncHomeEvents() {
         btnCode.textContent = "3. Guardar permanente";
         alert("Error validando código: " + err.message);
       });
+    };
+  }
+
+  var editBtns = document.querySelectorAll("[data-hist-edit]");
+  for (var i = 0; i < editBtns.length; i++) {
+    editBtns[i].onclick = function() {
+      var idx = parseInt(this.getAttribute("data-hist-edit"), 10);
+      var rows = window._AUTOSYNC_HIST_ROWS || [];
+      var item = rows[idx];
+      var cell = document.querySelector("[data-hist-dest-cell='" + idx + "']");
+      if (!item || !cell) return;
+
+      var allPlaylists = (typeof DATA !== "undefined" && DATA && Array.isArray(DATA.playlists)) ? DATA.playlists : [];
+      var currentPlId = String(item.playlistId || "");
+      if (!currentPlId && item.playlistName) {
+        for (var p = 0; p < allPlaylists.length; p++) {
+          if (String(allPlaylists[p].name || "").toLowerCase() === String(item.playlistName || "").toLowerCase()) {
+            currentPlId = String(allPlaylists[p].id);
+            break;
+          }
+        }
+      }
+
+      var plOpts = "";
+      allPlaylists.forEach(function(pl) {
+        var sel = String(pl.id) === currentPlId ? " selected" : "";
+        plOpts += "<option value='" + esc(pl.id) + "'" + sel + ">" + esc(pl.name) + "</option>";
+      });
+      if (!plOpts) {
+        plOpts = "<option value='" + esc(currentPlId) + "'>" + esc(item.playlistName || "Playlist") + "</option>";
+      }
+
+      cell.innerHTML =
+        "<div style='display:flex;flex-wrap:wrap;gap:4px;align-items:center;'>" +
+          "<select data-he-pl style='max-width:165px;font-size:12px;padding:3px 6px;'>" + plOpts + "</select>" +
+          "<select data-he-grp style='max-width:175px;font-size:12px;padding:3px 6px;'><option value=''>Cargando grupos...</option></select>" +
+          "<input type='text' data-he-custom placeholder='Nuevo grupo' style='display:none;max-width:140px;font-size:12px;padding:3px 6px;' />" +
+          "<button type='button' class='act green' data-he-save style='margin:0;padding:3px 8px;font-size:12px;' title='Guardar'>✓</button>" +
+          "<button type='button' class='plain' data-he-cancel style='margin:0;padding:3px 8px;font-size:12px;' title='Cancelar'>✕</button>" +
+        "</div>";
+
+      var selPl = cell.querySelector("[data-he-pl]");
+      var selGrp = cell.querySelector("[data-he-grp]");
+      var inpCustom = cell.querySelector("[data-he-custom]");
+      var btnSave = cell.querySelector("[data-he-save]");
+      var btnCancel = cell.querySelector("[data-he-cancel]");
+
+      function loadGroupsFor(plId, preferredGroup) {
+        if (!plId) return;
+        selGrp.innerHTML = "<option value=''>Cargando...</option>";
+        selGrp.disabled = true;
+        api("/api/ott/admin/autosync/playlist-groups?id=" + encodeURIComponent(plId)).then(function(res) {
+          var groups = (res && Array.isArray(res.groups)) ? res.groups.slice() : [];
+          if (preferredGroup && groups.indexOf(preferredGroup) === -1 && String(plId) === currentPlId) {
+            groups.unshift(preferredGroup);
+          }
+          var opts = "";
+          var matched = false;
+          groups.forEach(function(g) {
+            var isSel = preferredGroup && String(g) === String(preferredGroup);
+            if (isSel) matched = true;
+            opts += "<option value='" + esc(g) + "'" + (isSel ? " selected" : "") + ">" + esc(g) + "</option>";
+          });
+          opts += "<option value='__custom__'>+ Escribir otro grupo...</option>";
+          selGrp.innerHTML = opts;
+          selGrp.disabled = false;
+          if (!matched && preferredGroup && groups.length === 0) {
+            selGrp.value = "__custom__";
+            inpCustom.style.display = "inline-block";
+            inpCustom.value = preferredGroup;
+          } else {
+            inpCustom.style.display = selGrp.value === "__custom__" ? "inline-block" : "none";
+          }
+        }).catch(function(err) {
+          selGrp.innerHTML = "<option value='__custom__'>+ Escribir grupo...</option>";
+          selGrp.disabled = false;
+          inpCustom.style.display = "inline-block";
+          inpCustom.value = preferredGroup || "";
+        });
+      }
+
+      selPl.onchange = function() {
+        loadGroupsFor(selPl.value, item.group);
+      };
+      selGrp.onchange = function() {
+        if (selGrp.value === "__custom__") {
+          inpCustom.style.display = "inline-block";
+          inpCustom.focus();
+        } else {
+          inpCustom.style.display = "none";
+        }
+      };
+      btnCancel.onclick = function() {
+        render();
+      };
+      btnSave.onclick = function() {
+        var newPlId = selPl.value;
+        var newGrp = selGrp.value === "__custom__" ? inpCustom.value.trim() : selGrp.value;
+        if (!newPlId) { alert("Selecciona una playlist destino."); return; }
+        if (!newGrp) { alert("Selecciona o escribe un grupo / género destino."); return; }
+        btnSave.disabled = true;
+        btnCancel.disabled = true;
+        btnSave.textContent = "⏳";
+        api("/api/ott/admin/autosync/update-destination", "POST", {
+          kind: item.kind,
+          oldPlaylistId: currentPlId,
+          oldGroup: item.group || "",
+          proxyUrl: item.proxyUrl || "",
+          newPlaylistId: newPlId,
+          newGroup: newGrp
+        }).then(function(res) {
+          AUTOSYNC = res;
+          render();
+        }).catch(function(err) {
+          btnSave.disabled = false;
+          btnCancel.disabled = false;
+          btnSave.textContent = "✓";
+          alert("Error al cambiar destino: " + err.message);
+        });
+      };
+
+      loadGroupsFor(selPl.value, item.group);
     };
   }
 }
