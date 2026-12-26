@@ -245,5 +245,127 @@ assert.equal(autosync.mapMovieGenreToGroup([28, 12], 'Accion X', 'cinegenero'), 
   assert.deepEqual(autosync.parseEpisodeFromPath('TRCKR26AQ369EDC258RFV147BLP1X10.mkv', ''), { isTrailer: false, season: 1, episode: 10 });
   assert.deepEqual(autosync.parseEpisodeFromPath('TRCKRBS86VF856CFD267MG2X20.mkv', ''), { isTrailer: false, season: 2, episode: 20 });
 
+  const blackCloverSorted = tgSync.sortTeamGSeasonChapters([
+    { title: 'Episodio 12', url: 'https://dl.dropbox.com/scl/fi/a/5x12.mkv?rlkey=1' },
+    { title: 'Final Declaration', url: 'https://dl.dropbox.com/scl/fi/b/Black-Clover-5x13-Final-Declaration-1080p.mkv?rlkey=2' },
+    { title: 'Capítulo 9', url: 'https://dl.dropbox.com/scl/fi/c/Black-Clover-T02E179.mkv?rlkey=3' },
+    { title: 'Capítulo 8', url: 'https://dl.dropbox.com/scl/fi/d/Black-Clover-T02E1788.mkv?rlkey=4' }
+  ]);
+  assert.deepEqual(blackCloverSorted.map(c => c.title), ['Capítulo 8', 'Capítulo 9', 'Episodio 12', 'Final Declaration']);
+
+  // 8. Assigning a pending series must preserve recentHistory (no race with playlist/save-channels flush)
+  //    and sync admin-selected studio category (e.g. HBO Max) to TeamG Play
+  assert.deepEqual(
+    tgSync.mapOttPlaylistToTeamGPlayMeta('3deaaa09fc2d2dca', 'HBO Max Series'),
+    { tipo: 'serie', subtipo: 'serie', subcategoria: 'HBO Max' }
+  );
+  const catSyncRes = await tgSync.syncAssignedSeriesCategoryToTeamGPlay({
+    playlistId: '3deaaa09fc2d2dca',
+    playlistName: 'HBO Max Series',
+    groupName: 'Serie Nueva Test',
+    folderName: 'Serie Nueva Test',
+    helpers: autosync,
+    collectionOverride: fakeCol
+  });
+  assert.equal(catSyncRes.ok, true);
+  assert.equal(tgDocs[1].subcategoria, 'HBO Max');
+
+  await cols.playlists.insertOne({
+    _id: '3deaaa09fc2d2dca',
+    name: 'HBO Max Series',
+    type: 'vod',
+    sourceType: 'custom',
+    customM3u: '#EXTM3U\n',
+    recentAdditions: []
+  });
+  await cols.autosync.updateOne(
+    { _id: 'state' },
+    {
+      $set: {
+        cursor: 'cur_test',
+        processedIds: {},
+        seriesMappings: {},
+        pendingSeries: {
+          harrypotter: {
+            folderName: 'Harry Potter',
+            suggestedTitle: 'Harry Potter',
+            topFolder: 'SERIES',
+            candidatePlaylists: ['3deaaa09fc2d2dca'],
+            firstSeenAt: '2026-12-25T16:43:20.000Z',
+            episodes: [
+              { fileId: 'id:hp1', rev: '1', name: 'Harry.Potter.S01E01.mkv', pathDisplay: '/TeamG Store/SERIES/Harry Potter/Harry.Potter.S01E01.mkv', isTrailer: false, season: 1, episode: 1 },
+              { fileId: 'id:hp2', rev: '1', name: 'Harry.Potter.S01E02.mkv', pathDisplay: '/TeamG Store/SERIES/Harry Potter/Harry.Potter.S01E02.mkv', isTrailer: false, season: 1, episode: 2 }
+            ]
+          }
+        },
+        ignoredFolders: {},
+        recentHistory: [
+          {
+            at: '2026-12-25T15:45:47.029Z',
+            kind: 'series',
+            title: 'De nueve a seis',
+            episodeLabel: 'T1 E7',
+            playlistId: '133eb6eb02baf425',
+            playlistName: 'Series Asiaticas HD',
+            group: 'De nueve a seis',
+            proxyUrl: 'https://teamg.store/denueveaseis1x7.mkv'
+          }
+        ]
+      }
+    }
+  );
+
+  const origFetch = global.fetch;
+  global.fetch = async (url, opts = {}) => {
+    const u = String(url);
+    if (u.includes('/sharing/list_shared_links')) {
+      const body = JSON.parse(opts.body || '{}');
+      const fid = String(body.path || 'file').replace(/[^a-z0-9]/gi, '');
+      return {
+        ok: true,
+        status: 200,
+        text: async () => JSON.stringify({
+          links: [{ url: `https://www.dropbox.com/scl/fi/${fid}/ep.mkv?rlkey=rk1&dl=0` }]
+        })
+      };
+    }
+    if (u.includes('api.cloudflare.com')) {
+      if ((opts.method || 'GET') === 'GET') {
+        return { ok: false, status: 404, text: async () => '' };
+      }
+      return { ok: true, status: 200, text: async () => '{"success":true}' };
+    }
+    return { ok: false, status: 404, json: async () => ({}), text: async () => '{}' };
+  };
+
+  try {
+    const assignRes = await apiCall('/api/ott/admin/autosync/assign', 'POST', {
+      pendingKey: 'harrypotter',
+      playlistId: '3deaaa09fc2d2dca',
+      groupName: 'Harry Potter',
+      useTmdbCover: false
+    });
+    assert.equal(assignRes.ok, true);
+    assert.equal(assignRes.assignResult.added, 2);
+
+    // Wait for any background microtasks/timers to settle and verify recentHistory wasn't overwritten
+    await new Promise(r => setTimeout(r, 30));
+
+    const afterStatus = await apiCall('/api/ott/admin/autosync/status', 'GET');
+    assert.equal(afterStatus.pendingSeries.length, 0, 'Pending series must be cleared after assignment');
+    assert.equal(afterStatus.recentHistory.length, 2, 'Both newly assigned series and previous history must remain');
+    assert.equal(afterStatus.recentHistory[0].title, 'Harry Potter');
+    assert.equal(afterStatus.recentHistory[0].episodeLabel, 'T1 E1, T1 E2');
+    assert.equal(afterStatus.recentHistory[0].playlistName, 'HBO Max Series');
+    assert.equal(afterStatus.recentHistory[1].title, 'De nueve a seis');
+
+    const savedPl = await cols.playlists.findOne({ _id: '3deaaa09fc2d2dca' });
+    assert.ok(Array.isArray(savedPl.recentAdditions) && savedPl.recentAdditions.length === 1);
+    assert.equal(savedPl.recentAdditions[0].title, 'Harry Potter · T1 E1-E2');
+    assert.equal(savedPl.recentAdditions[0].group, 'Harry Potter');
+  } finally {
+    global.fetch = origFetch;
+  }
+
   console.log('dropbox-autosync.test.js PASSED (card bytes:', cardBuf.length + ')');
 })();

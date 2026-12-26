@@ -254,11 +254,20 @@ function findMatchingTeamGSeries(existingDocs, folderName, tmdbId, helpers) {
 }
 
 function extractTeamGChapterOrder(ch) {
+  const title = String((ch && ch.title) || '').trim();
+  // 1. Explicit season-relative title like "Capítulo 8", "Episodio 12", "T5 E8" always wins over absolute anime numbering in URL
+  let m = title.match(/^(?:episodio|cap[ií]tulo|ep\.?)\s*(\d{1,4})\b/i) || title.match(/^T\d{1,2}\s*E(\d{1,4})\b/i);
+  if (m) return parseInt(m[1], 10);
+
+  // 2. Otherwise inspect the video filename in the URL
   const rawUrl = String((ch && ch.url) || '').split('?')[0];
   const filename = rawUrl.split('/').pop() || '';
-  let m = filename.match(/(?:S|T)\d{1,2}[\s._-]*E(\d{1,4})/i) || filename.match(/(?:^|[^0-9])\d{1,2}x(\d{1,4})(?:[^0-9]|$)/i) || filename.match(/S\d{1,2}X(\d{1,4})\.[a-z0-9]{2,4}$/i);
+  m = filename.match(/(?:S|T)\d{1,2}[\s._-]*E(\d{1,4})/i)
+    || filename.match(/(?:^|[^0-9])\d{1,2}x(\d{1,4})(?:[^0-9]|$)/i)
+    || filename.match(/[A-Z]\d{1,2}X(\d{1,4})\.[a-z0-9]{2,4}$/i)
+    || filename.match(/-\d+\.(\d{1,4})\.[a-z0-9]{2,4}$/i);
   if (m) return parseInt(m[1], 10);
-  const title = String((ch && ch.title) || '');
+
   m = title.match(/\b(?:episodio|cap[ií]tulo|ep\.?)\s*(\d{1,4})\b/i);
   if (m) return parseInt(m[1], 10);
   return null;
@@ -427,10 +436,66 @@ async function syncEpisodesToTeamGPlay({ cfg, topFolder, seriesFolder, episodeIt
   return { ok: true, created: true, id: String(ins.insertedId), title: newDoc.title, subcategoria: newDoc.subcategoria || '', added };
 }
 
+function mapOttPlaylistToTeamGPlayMeta(playlistId, playlistName) {
+  const pid = String(playlistId || '').trim();
+  const pname = String(playlistName || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+  if (pid === '5c9b213d5897c57c' || /\bnetflix\b/.test(pname)) return { tipo: 'serie', subtipo: 'serie', subcategoria: 'Netflix' };
+  if (pid === '43312c015d305b33' || /\bprime/.test(pname)) return { tipo: 'serie', subtipo: 'serie', subcategoria: 'Prime Video' };
+  if (pid === 'a40cce1cf72e0189' || /\bdisney\b/.test(pname)) return { tipo: 'serie', subtipo: 'serie', subcategoria: 'Disney' };
+  if (pid === '3deaaa09fc2d2dca' || /\bhbo\b|\bmax\b/.test(pname)) return { tipo: 'serie', subtipo: 'serie', subcategoria: 'HBO Max' };
+  if (pid === '4cb9116ecf29567e' || /\bapple\b|\bparamount\b/.test(pname)) return { tipo: 'serie', subtipo: 'serie', subcategoria: 'Apple TV' };
+  if (pid === '505e26ef759b45ac' || /\bretro\b/.test(pname)) return { tipo: 'serie', subtipo: 'serie', subcategoria: 'Retro' };
+  if (pid === '8ec45060457e1171' || /\banimadas\b/.test(pname)) return { tipo: 'serie', subtipo: 'serie', subcategoria: 'Animadas' };
+  if (pid === 'b87689f70498c659' || pid === '437a0bee8e51ba38' || /\blatinas\b|\baclamadas\b|\bhulu\b/.test(pname)) return { tipo: 'serie', subtipo: 'serie', subcategoria: 'Hulu y Otros' };
+  if (pid === 'c960d3c40ebc3bb1' || pid === '35b8d62df344f473' || /\banimes?\b/.test(pname)) return { tipo: 'anime', subtipo: 'anime', subcategoria: null };
+  if (pid === '133eb6eb02baf425' || /\basiaticas\b|\bdoramas?\b/.test(pname)) return { tipo: 'dorama', subtipo: 'dorama', subcategoria: 'Netflix' };
+  if (pid === 'bd383b6632c66ff3' || /\bnovelas?\b/.test(pname)) return { tipo: 'novela', subtipo: 'novela', subcategoria: 'Netflix' };
+  if (pid === '4bf392d88912ef02' || /\bkids\b/.test(pname)) return { tipo: 'zona kids', subtipo: 'zona kids', subcategoria: null };
+  return null;
+}
+
+async function syncAssignedSeriesCategoryToTeamGPlay({ playlistId, playlistName, groupName, folderName, tmdbId, helpers, bumpLatestUpdate = true, collectionOverride }) {
+  const mapped = mapOttPlaylistToTeamGPlayMeta(playlistId, playlistName);
+  if (!mapped) return { skipped: 'unmapped-playlist' };
+  const col = collectionOverride || await getTeamGVideosCollection();
+  if (!col) return { skipped: 'no-db' };
+
+  const existingSeriesDocs = await col.find(
+    { tipo: { $ne: 'pelicula' } },
+    { projection: { _id: 1, title: 1, tipo: 1, subtipo: 1, subcategoria: 1, tmdbId: 1 } }
+  ).toArray();
+
+  const matched =
+    (groupName ? findMatchingTeamGSeries(existingSeriesDocs, groupName, tmdbId, helpers) : null) ||
+    (folderName && folderName !== groupName ? findMatchingTeamGSeries(existingSeriesDocs, folderName, tmdbId, helpers) : null);
+  if (!matched) return { skipped: 'not-found' };
+
+  const now = new Date();
+  const setFields = {
+    tipo: mapped.tipo,
+    subtipo: mapped.subtipo,
+    updatedAt: now
+  };
+  if (bumpLatestUpdate) {
+    setFields.hasNewEpisodes = true;
+    setFields.latestUpdate = now;
+  }
+  const updateOp = { $set: setFields };
+  if (mapped.subcategoria) {
+    setFields.subcategoria = mapped.subcategoria;
+  } else {
+    updateOp.$unset = { subcategoria: '' };
+  }
+  await col.updateOne({ _id: matched._id }, updateOp);
+  return { ok: true, id: String(matched._id), title: matched.title, tipo: mapped.tipo, subcategoria: mapped.subcategoria || '' };
+}
+
 module.exports = {
   getTeamGVideosCollection,
   syncMovieToTeamGPlay,
   syncEpisodesToTeamGPlay,
+  mapOttPlaylistToTeamGPlayMeta,
+  syncAssignedSeriesCategoryToTeamGPlay,
   getMovieSectionAndPlans,
   mapFolderToTeamGPlaySeriesType,
   findMatchingTeamGSeries,
