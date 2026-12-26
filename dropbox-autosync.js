@@ -51,6 +51,10 @@ const SERIES_ROOT_ROUTING = {
   'coleccion ghibi 4k': {
     candidatePlaylists: ['da180f29ef46250f', 'c960d3c40ebc3bb1', '4bf392d88912ef02'],
     suggestedPlaylistId: 'da180f29ef46250f'
+  },
+  'series 4k': {
+    candidatePlaylists: ['fbd0bd5dc1e4ea0f'],
+    suggestedPlaylistId: 'fbd0bd5dc1e4ea0f'
   }
 };
 
@@ -64,6 +68,29 @@ const NETWORK_TO_PLAYLIST_HINT = [
 
 let cachedAccessToken = { token: '', expiresAt: 0 };
 let inProcessRunning = false;
+const inProcessPendingKeys = new Set();
+
+function historyItemKey(h) {
+  if (!h) return '';
+  return [h.kind || '', h.playlistId || '', h.group || '', h.title || '', h.episodeLabel || '', h.proxyUrl || ''].join('|');
+}
+
+function mergeRecentHistoryLists(primaryList, concurrentList) {
+  const out = [];
+  const seen = new Set();
+  for (const list of [primaryList, concurrentList]) {
+    if (!Array.isArray(list)) continue;
+    for (const item of list) {
+      if (!item) continue;
+      const k = historyItemKey(item);
+      if (seen.has(k)) continue;
+      seen.add(k);
+      out.push(item);
+    }
+  }
+  out.sort((a, b) => String((b && b.at) || '').localeCompare(String((a && a.at) || '')));
+  return out.slice(0, 150);
+}
 
 function stripAccents(str) {
   return String(str || '').normalize('NFKD').replace(/[\u0300-\u036f]/g, '');
@@ -964,7 +991,7 @@ async function attachLateSubtitleToExistingChannel({ cols, cfg, apiCall, subEntr
       }
     }
     if (changed) {
-      await apiCall('/api/ott/admin/playlist/save-channels', 'POST', { id: match.playlistId, channels });
+      await apiCall('/api/ott/admin/playlist/save-channels', 'POST', { id: match.playlistId, channels, _fromAutosync: true });
       return { updated: true, title: match.groupName, playlistId: match.playlistId };
     }
     return { updated: false };
@@ -987,7 +1014,7 @@ async function attachLateSubtitleToExistingChannel({ cols, cfg, apiCall, subEntr
       }
     }
     if (changed) {
-      await apiCall('/api/ott/admin/playlist/save-channels', 'POST', { id: cls.route.playlistId, channels });
+      await apiCall('/api/ott/admin/playlist/save-channels', 'POST', { id: cls.route.playlistId, channels, _fromAutosync: true });
       return { updated: true, title: movieTitle, playlistId: cls.route.playlistId };
     }
   }
@@ -1240,7 +1267,8 @@ async function replaceDragonBallZEpisodes({ cols, cfg, apiCall, files }) {
   if (replaced > 0) {
     await apiCall('/api/ott/admin/playlist/save-channels', 'POST', {
       id: DBZ_COLLECTION_PLAYLIST_ID,
-      channels
+      channels,
+      _fromAutosync: true
     });
   }
   return { replaced, labels: replacedLabels, proxyUrl: lastProxyUrl };
@@ -1390,7 +1418,8 @@ async function publishEpisodesToExistingGroup({ cols, cfg, apiCall, playlistId, 
 
   await apiCall('/api/ott/admin/playlist/save-channels', 'POST', {
     id: playlistId,
-    channels
+    channels,
+    _fromAutosync: true
   });
 
   return { added: newEntries.length, entries: newEntries };
@@ -1431,7 +1460,8 @@ async function publishMovieEntry({ cols, cfg, apiCall, entry, route, subtitleCtx
 
   await apiCall('/api/ott/admin/playlist/save-channels', 'POST', {
     id: route.playlistId,
-    channels: [newMovie, ...current]
+    channels: [newMovie, ...current],
+    _fromAutosync: true
   });
 
   let teamgPlayRes = null;
@@ -1527,7 +1557,7 @@ async function initBaselineCursor(cols) {
 async function flushMatchedPendingSeries(cols, apiCall) {
   const cfg = await getConfig(cols);
   const st = await getState(cols);
-  const pendingKeys = Object.keys(st.pendingSeries || {});
+  const pendingKeys = Object.keys(st.pendingSeries || {}).filter(k => !inProcessPendingKeys.has(k));
   if (pendingKeys.length === 0) return { flushed: 0 };
 
   const allPlaylists = await cols.playlists.find({}, { _id: 1, name: 1 });
@@ -1537,10 +1567,17 @@ async function flushMatchedPendingSeries(cols, apiCall) {
     .map(p => String(p._id));
 
   let flushed = 0;
+  const flushedKeys = [];
+  const newMappings = {};
+  const newProcessed = {};
+  const newHistEntries = [];
+
   for (const key of pendingKeys) {
+    if (inProcessPendingKeys.has(key)) continue;
     const item = st.pendingSeries[key];
     if (!item || !Array.isArray(item.episodes) || item.episodes.length === 0) {
-      delete st.pendingSeries[key];
+      flushedKeys.push(key);
+      flushed++;
       continue;
     }
     const candidates = (item.candidatePlaylists && item.candidatePlaylists.length)
@@ -1549,7 +1586,7 @@ async function flushMatchedPendingSeries(cols, apiCall) {
     const match = await findExistingSeriesAcrossPlaylists(apiCall, candidates, item.folderName, st.seriesMappings)
       || (item.suggestedTitle ? await findExistingSeriesAcrossPlaylists(apiCall, allSeriesPlIds, item.suggestedTitle, st.seriesMappings) : null);
 
-    if (match) {
+    if (match && !inProcessPendingKeys.has(key)) {
       const pub = await publishEpisodesToExistingGroup({
         cols,
         cfg,
@@ -1558,15 +1595,16 @@ async function flushMatchedPendingSeries(cols, apiCall) {
         groupName: match.groupName,
         episodeFiles: item.episodes
       });
-      st.seriesMappings[strictSeriesKey(item.folderName)] = {
+      if (inProcessPendingKeys.has(key)) continue;
+      newMappings[strictSeriesKey(item.folderName)] = {
         playlistId: match.playlistId,
         groupName: match.groupName
       };
       for (const ep of item.episodes) {
-        if (ep.fileId) st.processedIds[ep.fileId] = ep.rev || '1';
+        if (ep.fileId) newProcessed[ep.fileId] = ep.rev || '1';
       }
       if (pub.added > 0) {
-        st.recentHistory.unshift({
+        newHistEntries.unshift({
           at: new Date().toISOString(),
           kind: 'series',
           title: match.groupName,
@@ -1577,95 +1615,133 @@ async function flushMatchedPendingSeries(cols, apiCall) {
           proxyUrl: pub.entries[0].url
         });
       }
-      delete st.pendingSeries[key];
+      flushedKeys.push(key);
       flushed++;
     }
   }
 
   if (flushed > 0) {
-    await saveState(cols, st);
+    const latestSt = await getState(cols);
+    Object.assign(latestSt.seriesMappings, newMappings);
+    Object.assign(latestSt.processedIds, newProcessed);
+    for (const k of flushedKeys) {
+      if (!inProcessPendingKeys.has(k)) delete latestSt.pendingSeries[k];
+    }
+    latestSt.recentHistory = mergeRecentHistoryLists(newHistEntries, latestSt.recentHistory);
+    await saveState(cols, latestSt);
   }
   return { flushed };
 }
 
 async function assignPendingSeries({ cols, apiCall, pendingKey, playlistId, groupName, coverUrl, posterUrl, useTmdbCover }) {
-  const cfg = await getConfig(cols);
-  const st = await getState(cols);
-  const item = st.pendingSeries[pendingKey];
-  if (!item) throw new Error('La serie en espera ya no existe o ya fue publicada.');
-
-  const targetPl = await cols.playlists.findOne({ _id: String(playlistId) }, { _id: 1, name: 1 });
-  if (!targetPl) throw new Error('Playlist destino no encontrada.');
-
-  const finalGroup = String(groupName || item.suggestedTitle || item.folderName).trim();
-  if (!finalGroup) throw new Error('Ingresa el título de la serie.');
-
-  let seriesLogo = '';
-  let seriesPoster = '';
-
-  if (coverUrl && /^https?:\/\//i.test(coverUrl.trim())) {
-    const prep = await apiCall('/api/ott/admin/prepare-image', 'POST', { url: coverUrl.trim(), shape: 'horizontal' });
-    if (prep && prep.url) seriesLogo = prep.url;
+  if (inProcessPendingKeys.has(pendingKey)) {
+    throw new Error('Esta serie ya se está procesando en este momento.');
   }
-  if (posterUrl && /^https?:\/\//i.test(posterUrl.trim())) {
-    const prepP = await apiCall('/api/ott/admin/prepare-image', 'POST', { url: posterUrl.trim(), shape: 'vertical' });
-    if (prepP && prepP.url) seriesPoster = prepP.url;
-  }
+  inProcessPendingKeys.add(pendingKey);
+  try {
+    const cfg = await getConfig(cols);
+    const st = await getState(cols);
+    const item = st.pendingSeries[pendingKey];
+    if (!item) throw new Error('La serie en espera ya no existe o ya fue publicada.');
 
-  if (!seriesLogo && useTmdbCover !== false) {
-    const tmdb = await resolveSeriesTmdb(cfg, finalGroup).catch(() => null);
-    if (tmdb && (tmdb.backdropUrl || tmdb.posterUrl)) {
-      const hBuf = await renderHorizontalCardBuffer({ title: finalGroup, backdropUrl: tmdb.backdropUrl, posterUrl: tmdb.posterUrl, logoUrl: tmdb.logoUrl }, false);
-      seriesLogo = await storeIconBuffer(cols, cfg, hBuf);
-      if (!seriesPoster && tmdb.posterUrl) {
-        const vBuf = await renderVerticalPosterBuffer(tmdb.posterUrl);
-        if (vBuf) seriesPoster = await storeIconBuffer(cols, cfg, vBuf);
+    const targetPl = await cols.playlists.findOne({ _id: String(playlistId) }, { _id: 1, name: 1 });
+    if (!targetPl) throw new Error('Playlist destino no encontrada.');
+
+    const finalGroup = String(groupName || item.suggestedTitle || item.folderName).trim();
+    if (!finalGroup) throw new Error('Ingresa el título de la serie.');
+
+    let seriesLogo = '';
+    let seriesPoster = '';
+
+    if (coverUrl && /^https?:\/\//i.test(coverUrl.trim())) {
+      const prep = await apiCall('/api/ott/admin/prepare-image', 'POST', { url: coverUrl.trim(), shape: 'horizontal' });
+      if (prep && prep.url) seriesLogo = prep.url;
+    }
+    if (posterUrl && /^https?:\/\//i.test(posterUrl.trim())) {
+      const prepP = await apiCall('/api/ott/admin/prepare-image', 'POST', { url: posterUrl.trim(), shape: 'vertical' });
+      if (prepP && prepP.url) seriesPoster = prepP.url;
+    }
+
+    if (!seriesLogo && useTmdbCover !== false) {
+      const tmdb = await resolveSeriesTmdb(cfg, finalGroup).catch(() => null);
+      if (tmdb && (tmdb.backdropUrl || tmdb.posterUrl)) {
+        const hBuf = await renderHorizontalCardBuffer({ title: finalGroup, backdropUrl: tmdb.backdropUrl, posterUrl: tmdb.posterUrl, logoUrl: tmdb.logoUrl }, false);
+        seriesLogo = await storeIconBuffer(cols, cfg, hBuf);
+        if (!seriesPoster && tmdb.posterUrl) {
+          const vBuf = await renderVerticalPosterBuffer(tmdb.posterUrl);
+          if (vBuf) seriesPoster = await storeIconBuffer(cols, cfg, vBuf);
+        }
       }
     }
-  }
 
-  const pub = await publishEpisodesToExistingGroup({
-    cols,
-    cfg,
-    apiCall,
-    playlistId: String(playlistId),
-    groupName: finalGroup,
-    episodeFiles: item.episodes,
-    overrideCovers: {
-      logo: seriesLogo,
-      seriesLogo,
-      seriesPoster
-    }
-  });
-
-  st.seriesMappings[strictSeriesKey(item.folderName)] = {
-    playlistId: String(playlistId),
-    groupName: finalGroup
-  };
-  for (const ep of item.episodes) {
-    if (ep.fileId) st.processedIds[ep.fileId] = ep.rev || '1';
-  }
-  if (pub.added > 0) {
-    st.recentHistory.unshift({
-      at: new Date().toISOString(),
-      kind: 'series',
-      title: finalGroup,
-      episodeLabel: pub.entries.map(e => e._episodeLabel).join(', '),
+    const pub = await publishEpisodesToExistingGroup({
+      cols,
+      cfg,
+      apiCall,
       playlistId: String(playlistId),
-      playlistName: targetPl.name || '',
-      group: finalGroup,
-      proxyUrl: pub.entries[0].url
+      groupName: finalGroup,
+      episodeFiles: item.episodes,
+      overrideCovers: {
+        logo: seriesLogo,
+        seriesLogo,
+        seriesPoster
+      }
     });
-  }
-  delete st.pendingSeries[pendingKey];
-  await saveState(cols, st);
 
-  return {
-    ok: true,
-    added: pub.added,
-    groupName: finalGroup,
-    playlistName: targetPl.name || ''
-  };
+    try {
+      await require('./teamg-play-sync').syncAssignedSeriesCategoryToTeamGPlay({
+        playlistId: String(playlistId),
+        playlistName: targetPl.name || '',
+        groupName: finalGroup,
+        folderName: item.folderName,
+        tmdbId: item.tmdbId || null,
+        helpers: { strictSeriesKey, looseSeriesKey, stringSimilarity },
+        bumpLatestUpdate: true
+      });
+    } catch (tgErr) {
+      console.warn('[TeamGPlay Sync] Assign category warning:', tgErr && tgErr.message);
+    }
+
+    // Reload latest state right before persisting so concurrent operations cannot wipe recentHistory
+    const latestSt = await getState(cols);
+    latestSt.seriesMappings[strictSeriesKey(item.folderName)] = {
+      playlistId: String(playlistId),
+      groupName: finalGroup
+    };
+    if (strictSeriesKey(finalGroup)) {
+      latestSt.seriesMappings[strictSeriesKey(finalGroup)] = {
+        playlistId: String(playlistId),
+        groupName: finalGroup
+      };
+    }
+    for (const ep of item.episodes) {
+      if (ep.fileId) latestSt.processedIds[ep.fileId] = ep.rev || '1';
+    }
+    if (pub.added > 0) {
+      const histEntry = {
+        at: new Date().toISOString(),
+        kind: 'series',
+        title: finalGroup,
+        episodeLabel: pub.entries.map(e => e._episodeLabel).join(', '),
+        playlistId: String(playlistId),
+        playlistName: targetPl.name || '',
+        group: finalGroup,
+        proxyUrl: pub.entries[0].url
+      };
+      latestSt.recentHistory = mergeRecentHistoryLists([histEntry], latestSt.recentHistory);
+    }
+    delete latestSt.pendingSeries[pendingKey];
+    await saveState(cols, latestSt);
+
+    return {
+      ok: true,
+      added: pub.added,
+      groupName: finalGroup,
+      playlistName: targetPl.name || ''
+    };
+  } finally {
+    inProcessPendingKeys.delete(pendingKey);
+  }
 }
 
 async function dismissPendingSeries(cols, pendingKey, ignoreForever = false) {
@@ -1707,6 +1783,7 @@ async function syncOnce(cols, apiCall) {
 
       // Reload state after potential flush
       const freshState = await getState(cols);
+      const initialPendingKeys = new Set(Object.keys(freshState.pendingSeries || {}));
       if (!freshState.cursor) {
         await initBaselineCursor(cols);
         return { ok: true, initializedBaseline: true, moviesPublished: 0, episodesPublished: 0, pendingCount: Object.keys(freshState.pendingSeries).length };
@@ -2005,6 +2082,18 @@ async function syncOnce(cols, apiCall) {
         freshState.processedIds[subItem.fileId] = subItem.rev;
       }
 
+      // Re-merge any concurrent admin assignments/edits committed while Dropbox delta was running
+      const concurrentSt = await getState(cols);
+      freshState.seriesMappings = Object.assign({}, concurrentSt.seriesMappings || {}, freshState.seriesMappings || {});
+      freshState.processedIds = Object.assign({}, concurrentSt.processedIds || {}, freshState.processedIds || {});
+      freshState.ignoredFolders = Object.assign({}, concurrentSt.ignoredFolders || {}, freshState.ignoredFolders || {});
+      freshState.recentHistory = mergeRecentHistoryLists(freshState.recentHistory, concurrentSt.recentHistory);
+      for (const k of initialPendingKeys) {
+        if (!concurrentSt.pendingSeries || !concurrentSt.pendingSeries[k]) {
+          delete freshState.pendingSeries[k];
+        }
+      }
+
       freshState.cursor = cursor;
       freshState.lastSyncAt = new Date().toISOString();
       freshState.lastError = '';
@@ -2061,6 +2150,174 @@ async function getAdminSummary(cols) {
   };
 }
 
+const DEFAULT_MOVIE_GROUPS_BY_KIND = {
+  cine2026: ['SUPERHEROES', 'EVENTO - DOCUMENTAL', 'ANIMACION', 'TERROR | SUSPENSO', 'CFICCIÓN', 'FAMILIAR', 'COMEDIA', 'ACCION', 'ROMANCE', 'DRAMA'],
+  cine4k: ['SuperHeroes', 'Eventos', 'ANIMACION', 'Terror | Suspenso', 'CIENCIA FICCION', 'FAMILIAR', 'COMEDIA', 'ACCION', 'DRAMA | ROMANCE'],
+  cinegenero: ['SuperHeroes', 'Documental | Eventos', 'Animacion', 'Terror | Suspenso', 'Ciencia Ficcion', 'Familiar | Infantil', 'Comedia', 'Accion | Aventura', 'Drama | Romance']
+};
+
+async function getPlaylistGroups({ apiCall, playlistId }) {
+  const pid = String(playlistId || '').trim();
+  if (!pid) throw new Error('Playlist ID requerido.');
+  const chData = await apiCall('/api/ott/admin/playlist/channels', 'GET', {}, { id: pid });
+  const existing = Array.isArray(chData && chData.groups) ? chData.groups : [];
+  const merged = [];
+  const seen = new Set();
+  for (const g of existing) {
+    const s = String(g || '').trim();
+    if (s && !seen.has(s)) {
+      seen.add(s);
+      merged.push(s);
+    }
+  }
+  const routeMatch = Object.values(MOVIE_FOLDER_TO_PLAYLIST).find(r => String(r.playlistId) === pid);
+  if (routeMatch && DEFAULT_MOVIE_GROUPS_BY_KIND[routeMatch.kind]) {
+    for (const g of DEFAULT_MOVIE_GROUPS_BY_KIND[routeMatch.kind]) {
+      if (!seen.has(g)) {
+        seen.add(g);
+        merged.push(g);
+      }
+    }
+  }
+  return merged;
+}
+
+async function updateHistoryDestination({ cols, apiCall, kind, oldPlaylistId, oldGroup, proxyUrl, newPlaylistId, newGroup }) {
+  const dstPid = String(newPlaylistId || '').trim();
+  const dstGroup = String(newGroup || '').trim();
+  if (!dstPid) throw new Error('Selecciona una playlist destino.');
+  if (!dstGroup) throw new Error('Ingresa o selecciona un grupo / género destino.');
+
+  const targetPl = await cols.playlists.findOne({ _id: dstPid }, { _id: 1, name: 1 });
+  if (!targetPl) throw new Error('Playlist destino no encontrada.');
+  const dstPlName = targetPl.name || '';
+
+  const st = await getState(cols);
+  let srcPid = String(oldPlaylistId || '').trim();
+  let srcGroup = String(oldGroup || '').trim();
+  const targetUrl = String(proxyUrl || '').trim();
+
+  if (!srcPid && targetUrl && Array.isArray(st.recentHistory)) {
+    const foundHist = st.recentHistory.find(h => h && h.proxyUrl === targetUrl);
+    if (foundHist) {
+      srcPid = String(foundHist.playlistId || '').trim();
+      if (!srcGroup) srcGroup = String(foundHist.group || '').trim();
+    }
+  }
+  if (!srcPid) throw new Error('No se pudo identificar la playlist origen.');
+
+  const isSeries = kind === 'series';
+  const matchesChannel = (c) => {
+    if (!c) return false;
+    if (isSeries) {
+      if (srcGroup) return String(c.group || '') === srcGroup;
+      return targetUrl ? c.url === targetUrl : false;
+    }
+    if (targetUrl) return c.url === targetUrl;
+    return srcGroup ? String(c.group || '') === srcGroup : false;
+  };
+
+  const srcData = await apiCall('/api/ott/admin/playlist/channels', 'GET', {}, { id: srcPid });
+  const srcChannels = Array.isArray(srcData && srcData.channels) ? [...srcData.channels] : [];
+  let movedCount = 0;
+
+  if (srcPid === dstPid) {
+    const nextChannels = srcChannels.map((c) => {
+      if (!matchesChannel(c)) return c;
+      movedCount++;
+      return { ...c, group: dstGroup, extgrp: dstGroup };
+    });
+    if (movedCount === 0) {
+      throw new Error('No se encontró el elemento en la playlist origen (es posible que ya haya sido movido o eliminado).');
+    }
+    await apiCall('/api/ott/admin/playlist/save-channels', 'POST', {
+      id: srcPid,
+      channels: nextChannels,
+      _fromAutosync: true
+    });
+  } else {
+    const movedChannels = [];
+    const remainingSrc = [];
+    for (const c of srcChannels) {
+      if (matchesChannel(c)) {
+        movedCount++;
+        movedChannels.push({ ...c, group: dstGroup, extgrp: dstGroup });
+      } else {
+        remainingSrc.push(c);
+      }
+    }
+    if (movedCount === 0) {
+      throw new Error('No se encontró el elemento en la playlist origen (es posible que ya haya sido movido o eliminado).');
+    }
+    await apiCall('/api/ott/admin/playlist/save-channels', 'POST', {
+      id: srcPid,
+      channels: remainingSrc,
+      _fromAutosync: true
+    });
+    const dstData = await apiCall('/api/ott/admin/playlist/channels', 'GET', {}, { id: dstPid });
+    const dstChannels = Array.isArray(dstData && dstData.channels) ? [...dstData.channels] : [];
+    const dstUrls = new Set(dstChannels.map(c => c && c.url).filter(Boolean));
+    const toPrepend = movedChannels.filter(c => !c.url || !dstUrls.has(c.url));
+    await apiCall('/api/ott/admin/playlist/save-channels', 'POST', {
+      id: dstPid,
+      channels: [...toPrepend, ...dstChannels],
+      _fromAutosync: true
+    });
+  }
+
+  if (isSeries) {
+    try {
+      await require('./teamg-play-sync').syncAssignedSeriesCategoryToTeamGPlay({
+        playlistId: dstPid,
+        playlistName: dstPlName,
+        groupName: dstGroup,
+        folderName: srcGroup || dstGroup,
+        tmdbId: null,
+        helpers: { strictSeriesKey, looseSeriesKey, stringSimilarity },
+        bumpLatestUpdate: false
+      });
+    } catch (_) {}
+  }
+
+  const latestSt = await getState(cols);
+  if (isSeries && latestSt.seriesMappings && typeof latestSt.seriesMappings === 'object') {
+    for (const k of Object.keys(latestSt.seriesMappings)) {
+      const m = latestSt.seriesMappings[k];
+      if (m && String(m.playlistId || '') === srcPid && String(m.groupName || '') === srcGroup) {
+        m.playlistId = dstPid;
+        m.groupName = dstGroup;
+      }
+    }
+  }
+
+  if (Array.isArray(latestSt.recentHistory)) {
+    for (const h of latestSt.recentHistory) {
+      if (!h) continue;
+      if (isSeries) {
+        if (h.kind === 'series' && String(h.playlistId || '') === srcPid && String(h.group || '') === srcGroup) {
+          h.playlistId = dstPid;
+          h.playlistName = dstPlName;
+          h.group = dstGroup;
+          h.title = dstGroup;
+        }
+      } else if (targetUrl && h.proxyUrl === targetUrl) {
+        h.playlistId = dstPid;
+        h.playlistName = dstPlName;
+        h.group = dstGroup;
+      }
+    }
+  }
+
+  await saveState(cols, latestSt);
+  return {
+    ok: true,
+    movedCount,
+    playlistId: dstPid,
+    playlistName: dstPlName,
+    group: dstGroup
+  };
+}
+
 module.exports = {
   getConfig,
   getState,
@@ -2071,6 +2328,8 @@ module.exports = {
   flushMatchedPendingSeries,
   assignPendingSeries,
   dismissPendingSeries,
+  getPlaylistGroups,
+  updateHistoryDestination,
   getAdminSummary,
   classifyDropboxEntry,
   parseEpisodeFromPath,

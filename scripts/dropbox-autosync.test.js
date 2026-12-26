@@ -253,6 +253,15 @@ assert.equal(autosync.mapMovieGenreToGroup([28, 12], 'Accion X', 'cinegenero'), 
   ]);
   assert.deepEqual(blackCloverSorted.map(c => c.title), ['Capítulo 8', 'Capítulo 9', 'Episodio 12', 'Final Declaration']);
 
+  const s4kCls = autosync.classifyDropboxEntry({
+    '.tag': 'file',
+    name: 'Harry Potter (2026) S01E01 El Niño que Sobrevivió.mkv',
+    size: 500000000,
+    path_display: '/TeamG Store/Series 4k/Harry Potter (2026)/Harry Potter (2026) S01E01 El Niño que Sobrevivió.mkv'
+  }, '/TeamG Store');
+  assert.equal(s4kCls.kind, 'series');
+  assert.equal(s4kCls.route.suggestedPlaylistId, 'fbd0bd5dc1e4ea0f');
+
   // 8. Assigning a pending series must preserve recentHistory (no race with playlist/save-channels flush)
   //    and sync admin-selected studio category (e.g. HBO Max) to TeamG Play
   assert.deepEqual(
