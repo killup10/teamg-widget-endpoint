@@ -262,6 +262,18 @@ assert.equal(autosync.mapMovieGenreToGroup([28, 12], 'Accion X', 'cinegenero'), 
   assert.equal(s4kCls.kind, 'series');
   assert.equal(s4kCls.route.suggestedPlaylistId, 'fbd0bd5dc1e4ea0f');
 
+  const s4kRes = await tgSync.syncEpisodesToTeamGPlay({
+    cfg: {},
+    topFolder: 'Series 4k',
+    seriesFolder: 'Serie Nueva Test',
+    episodeItems: [{ isTrailer: false, season: 1, episode: 1, chapterTitle: 'Piloto 4K', directDropboxUrl: 'https://dl.dropbox.com/scl/fi/s1/e1-4k.mkv?rlkey=1' }],
+    tmdbSeries: { title: 'Serie Nueva Test' },
+    helpers: autosync,
+    collectionOverride: fakeCol
+  });
+  assert.equal(s4kRes.created, true, '4K series must not merge into existing HD series');
+  assert.equal(tgDocs[2].is4K, true);
+
   // 8. Assigning a pending series must preserve recentHistory (no race with playlist/save-channels flush)
   //    and sync admin-selected studio category (e.g. HBO Max) to TeamG Play
   assert.deepEqual(

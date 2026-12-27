@@ -292,14 +292,16 @@ async function syncEpisodesToTeamGPlay({ cfg, topFolder, seriesFolder, episodeIt
   if (!Array.isArray(episodeItems) || episodeItems.length === 0) return { added: 0 };
 
   const typeInfo = mapFolderToTeamGPlaySeriesType(topFolder);
+  const want4K = /\b4k\b/i.test(String(topFolder || ''));
   const tmdbId = tmdbSeries && tmdbSeries.tmdbId ? Number(tmdbSeries.tmdbId) : null;
 
   const existingSeriesDocs = await col.find(
     { tipo: { $ne: 'pelicula' } },
-    { projection: { _id: 1, title: 1, tipo: 1, subcategoria: 1, tmdbId: 1, seasons: 1, trailerUrl: 1 } }
+    { projection: { _id: 1, title: 1, tipo: 1, subcategoria: 1, tmdbId: 1, seasons: 1, trailerUrl: 1, is4K: 1 } }
   ).toArray();
 
-  const matched = findMatchingTeamGSeries(existingSeriesDocs, seriesFolder, tmdbId, helpers);
+  const qualityMatchedDocs = existingSeriesDocs.filter(d => Boolean(d.is4K) === want4K);
+  const matched = findMatchingTeamGSeries(qualityMatchedDocs, seriesFolder, tmdbId, helpers);
   const now = new Date();
 
   if (matched) {
@@ -405,7 +407,7 @@ async function syncEpisodesToTeamGPlay({ cfg, topFolder, seriesFolder, episodeIt
     showInHalloween: false,
     halloweenKidsOnly: false,
     hasNewEpisodes: added > 0,
-    is4K: false,
+    is4K: want4K,
     is60FPS: false,
     latestUpdate: added > 0 ? now : null,
     thumbnail: (enriched && enriched.thumbnail) || (tmdbSeries && tmdbSeries.posterUrl) || '',
