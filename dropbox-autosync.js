@@ -1415,7 +1415,7 @@ async function publishEpisodesToExistingGroup({ cols, cfg, apiCall, playlistId, 
       if (sa !== sb) return sa - sb;
       return ea - eb;
     });
-    channels.push(...cleanToInsert);
+    channels.unshift(...cleanToInsert);
   }
 
   await apiCall('/api/ott/admin/playlist/save-channels', 'POST', {
