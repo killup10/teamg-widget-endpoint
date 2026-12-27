@@ -54,7 +54,9 @@ const SERIES_ROOT_ROUTING = {
   },
   'series 4k': {
     candidatePlaylists: ['fbd0bd5dc1e4ea0f'],
-    suggestedPlaylistId: 'fbd0bd5dc1e4ea0f'
+    suggestedPlaylistId: 'fbd0bd5dc1e4ea0f',
+    autoPublishPlaylistId: 'fbd0bd5dc1e4ea0f',
+    is4k: true
   }
 };
 
@@ -1583,8 +1585,9 @@ async function flushMatchedPendingSeries(cols, apiCall) {
     const candidates = (item.candidatePlaylists && item.candidatePlaylists.length)
       ? item.candidatePlaylists
       : allSeriesPlIds;
+    const isIsolated4k = /4k/i.test(String(item.sourceRoot || '')) || (candidates.length === 1 && candidates[0] === 'fbd0bd5dc1e4ea0f');
     const match = await findExistingSeriesAcrossPlaylists(apiCall, candidates, item.folderName, st.seriesMappings)
-      || (item.suggestedTitle ? await findExistingSeriesAcrossPlaylists(apiCall, allSeriesPlIds, item.suggestedTitle, st.seriesMappings) : null);
+      || (!isIsolated4k && item.suggestedTitle ? await findExistingSeriesAcrossPlaylists(apiCall, allSeriesPlIds, item.suggestedTitle, st.seriesMappings) : null);
 
     if (match && !inProcessPendingKeys.has(key)) {
       const pub = await publishEpisodesToExistingGroup({
@@ -1945,6 +1948,7 @@ async function syncOnce(cols, apiCall) {
               proxyUrl: pub.entries[0].url
             });
           }
+
           try {
             await syncSeriesBatchToTeamGPlay({
               cfg,
@@ -2012,6 +2016,69 @@ async function syncOnce(cols, apiCall) {
               });
             } catch (tgErr) {
               console.warn('[TeamGPlay Sync] Series warning:', tgErr && tgErr.message);
+            }
+            continue;
+          }
+
+          if (cls.route.autoPublishPlaylistId) {
+            const autoPlId = cls.route.autoPublishPlaylistId;
+            const autoTitle = (tmdbHint && tmdbHint.title) || cls.seriesFolder;
+            let seriesLogo = '';
+            let seriesPoster = '';
+            try {
+              const cardBytes = await renderHorizontalCardBuffer({
+                title: autoTitle,
+                backdropUrl: tmdbHint && tmdbHint.backdropUrl,
+                logoUrl: tmdbHint && tmdbHint.logoUrl
+              }, Boolean(cls.route.is4k));
+              seriesLogo = await storeIconBuffer(cols, cfg, cardBytes);
+              if (tmdbHint && tmdbHint.posterUrl) {
+                const vBuf = await fetchImageBuffer(tmdbHint.posterUrl);
+                if (vBuf) seriesPoster = await storeIconBuffer(cols, cfg, vBuf);
+              }
+            } catch (_) {}
+
+            const pub = await publishEpisodesToExistingGroup({
+              cols,
+              cfg,
+              apiCall,
+              playlistId: autoPlId,
+              groupName: autoTitle,
+              episodeFiles: files,
+              overrideCovers: { logo: seriesLogo, seriesLogo, seriesPoster },
+              subtitleCtx
+            });
+            freshState.seriesMappings[strictSeriesKey(cls.seriesFolder)] = {
+              playlistId: autoPlId,
+              groupName: autoTitle
+            };
+            for (const f of files) {
+              freshState.processedIds[f.fileId] = f.rev;
+            }
+            if (pub.added > 0) {
+              episodesPublished += pub.added;
+              freshState.recentHistory.unshift({
+                at: new Date().toISOString(),
+                kind: 'series',
+                title: autoTitle,
+                episodeLabel: pub.entries.map(e => e._episodeLabel).join(', '),
+                playlistId: autoPlId,
+                playlistName: plNameById.get(String(autoPlId)) || '',
+                group: autoTitle,
+                proxyUrl: pub.entries[0].url
+              });
+            }
+            try {
+              await syncSeriesBatchToTeamGPlay({
+                cfg,
+                state: freshState,
+                topFolder: cls.topFolder,
+                seriesFolder: autoTitle || cls.seriesFolder,
+                files,
+                tmdbSeries: tmdbHint
+              });
+            } catch (tgErr) {
+              console.warn('[TeamGPlay Sync] Auto-publish series warning:', tgErr && tgErr.message);
             }
             continue;
           }
