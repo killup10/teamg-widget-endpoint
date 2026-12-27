@@ -1609,8 +1609,8 @@ function renderPlaylistEditor(a) {
   var showSeriesCover = isSeriesGroup(filteredChannels, CURRENT_GROUP, CURRENT_PL) || !!FORCE_SERIES_COVER_GROUPS[CURRENT_GROUP];
   var h = "<div class='editor-top-nav'>" +
     "<div class='breadcrumb'><a href='#' id='btnBackToPlaylists'>playlists</a> / <b id='editorPlName'>" + esc(CURRENT_PL.name) + "</b> <button class='plain' id='btnRenameCurrentPl' style='margin-left:8px;padding:3px 9px;font-size:12px;'>✎ Renombrar</button></div>" +
-    "<div><button class='act' id='btnDownloadPlaylist'>Descargar M3U</button><button class='act' id='btnImportArtwork'>Completar carátulas locales</button><input type='file' accept='.json' id='artworkBundle' style='display:none'/><span id='artworkProgress' class='small' role='status'></span><button class='act' id='btnSyncSource'>Actualizar desde fuente</button><button class='act green' id='btnSaveWholePlaylist'>💾 Guardar Cambios en Servidor</button></div>" +
-    "</div>";
+    "<div><button class='act' id='btnTestPlaylistChannels'>🩺 Testear canales</button><button class='act' id='btnDownloadPlaylist'>Descargar M3U</button><button class='act' id='btnImportArtwork'>Completar carátulas locales</button><input type='file' accept='.json' id='artworkBundle' style='display:none'/><span id='artworkProgress' class='small' role='status'></span><button class='act' id='btnSyncSource'>Actualizar desde fuente</button><button class='act green' id='btnSaveWholePlaylist'>💾 Guardar Cambios en Servidor</button></div>" +
+    "</div><div id='channelTesterPanel'></div>";
 
   h += "<div class='editor-layout'>";
 
@@ -1806,6 +1806,171 @@ function renderPlaylistEditor(a) {
       setTimeout(function() { URL.revokeObjectURL(url); }, 1000);
     }).catch(function(err) { alert("No se pudo descargar: " + err.message); });
   };
+
+  function getTesterState() {
+    if (!window._CHANNEL_TESTER_STATE || window._CHANNEL_TESTER_STATE.plId !== CURRENT_PL.id) {
+      window._CHANNEL_TESTER_STATE = {
+        plId: CURRENT_PL.id,
+        open: false,
+        running: false,
+        stop: false,
+        onlyBroken: true,
+        total: 0,
+        done: 0,
+        results: []
+      };
+    }
+    return window._CHANNEL_TESTER_STATE;
+  }
+
+  function renderChannelTesterPanel() {
+    var box = document.getElementById("channelTesterPanel");
+    if (!box) return;
+    var st = getTesterState();
+    if (!st.open) { box.innerHTML = ""; return; }
+
+    var okCount = 0, badCount = 0;
+    st.results.forEach(function(r) { if (r.ok) okCount++; else badCount++; });
+    var visible = st.onlyBroken ? st.results.filter(function(r) { return !r.ok; }) : st.results;
+
+    var html = "<div class='card' style='margin:10px 0;padding:12px;border:1px solid #334155;'>" +
+      "<div style='display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;'>" +
+        "<div><b>🩺 Tester de Canales</b> <span class='small'>(" + esc(CURRENT_PL.name) + ")</span></div>" +
+        "<div style='display:flex;gap:6px;flex-wrap:wrap;'>" +
+          "<button type='button' class='act green' id='btnRunTestGroup' " + (st.running ? "disabled" : "") + ">Probar grupo actual (" + esc(CURRENT_GROUP) + ")</button>" +
+          "<button type='button' class='act' id='btnRunTestAll' " + (st.running ? "disabled" : "") + ">Probar toda la playlist (" + CURRENT_PL.channels.length + ")</button>" +
+          (st.running ? "<button type='button' class='plain' id='btnStopChannelTest'>⏹ Detener</button>" : "") +
+          "<button type='button' class='plain' id='btnCloseChannelTest'>✕</button>" +
+        "</div>" +
+      "</div>";
+
+    if (st.total > 0 || st.results.length > 0) {
+      html += "<div style='margin:8px 0;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;'>" +
+        "<span class='small'>" + (st.running ? "⏳ Probando " : "Completado: ") + "<b>" + st.done + " / " + st.total + "</b> · ✅ Funcionan: <b style='color:#16a34a'>" + okCount + "</b> · ❌ Caídos: <b style='color:#dc2626'>" + badCount + "</b></span>" +
+        "<label class='small' style='cursor:pointer;'><input type='checkbox' id='chkTesterOnlyBroken' " + (st.onlyBroken ? "checked" : "") + " /> Mostrar solo canales caídos</label>" +
+      "</div>";
+    } else {
+      html += "<p class='small' style='margin:8px 0 0;'>Elige <b>Probar grupo actual</b> o <b>Probar toda la playlist</b> para detectar enlaces caídos y editarlos directo aquí.</p>";
+    }
+
+    if (visible.length > 0) {
+      html += "<div style='max-height:340px;overflow:auto;margin-top:8px;'><table><tr><th>Canal</th><th>Grupo</th><th>Estado</th><th>URL</th><th>Acción</th></tr>";
+      visible.forEach(function(r) {
+        var chNow = CURRENT_PL.channels[r.globalIdx] || r;
+        var badge = r.ok
+          ? "<span style='color:#16a34a;font-weight:bold;'>✅ " + esc(r.reason || "OK") + " (" + (r.latencyMs || 0) + "ms)</span>"
+          : "<span style='color:#dc2626;font-weight:bold;'>❌ " + esc(r.reason || "Error") + "</span>";
+        html += "<tr>" +
+          "<td><b>" + esc(chNow.name || r.name) + "</b></td>" +
+          "<td class='small'>" + esc(chNow.group || r.group) + "</td>" +
+          "<td class='small'>" + badge + "</td>" +
+          "<td class='small' style='max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;' title='" + esc(chNow.url || r.url) + "'>" + esc(chNow.url || r.url) + "</td>" +
+          "<td style='white-space:nowrap;'>" +
+            "<button type='button' class='plain' data-tester-edit='" + r.globalIdx + "' style='padding:3px 8px;font-size:12px;'>✏️ Editar</button> " +
+            "<button type='button' class='plain' data-tester-retest='" + r.globalIdx + "' style='padding:3px 8px;font-size:12px;'>🔄 Re-test</button>" +
+          "</td>" +
+        "</tr>";
+      });
+      html += "</table></div>";
+    } else if (st.done > 0 && !st.running && st.onlyBroken) {
+      html += "<p class='small' style='color:#16a34a;margin:8px 0 0;'><b>✅ Todos los canales probados respondieron correctamente.</b></p>";
+    }
+    html += "</div>";
+    box.innerHTML = html;
+
+    var btnG = document.getElementById("btnRunTestGroup");
+    if (btnG) btnG.onclick = function() { runChannelTester("group"); };
+    var btnA = document.getElementById("btnRunTestAll");
+    if (btnA) btnA.onclick = function() { runChannelTester("all"); };
+    var btnS = document.getElementById("btnStopChannelTest");
+    if (btnS) btnS.onclick = function() { st.stop = true; st.running = false; renderChannelTesterPanel(); };
+    var btnC = document.getElementById("btnCloseChannelTest");
+    if (btnC) btnC.onclick = function() { st.stop = true; st.running = false; st.open = false; renderChannelTesterPanel(); };
+    var chk = document.getElementById("chkTesterOnlyBroken");
+    if (chk) chk.onchange = function() { st.onlyBroken = !!chk.checked; renderChannelTesterPanel(); };
+
+    var editBtns = box.querySelectorAll("[data-tester-edit]");
+    for (var i = 0; i < editBtns.length; i++) {
+      editBtns[i].onclick = function() {
+        var gIdx = parseInt(this.getAttribute("data-tester-edit"), 10);
+        if (!isNaN(gIdx)) openChannelSettingModal(gIdx);
+      };
+    }
+    var retestBtns = box.querySelectorAll("[data-tester-retest]");
+    for (var j = 0; j < retestBtns.length; j++) {
+      retestBtns[j].onclick = function() {
+        var gIdx = parseInt(this.getAttribute("data-tester-retest"), 10);
+        var chNow = CURRENT_PL.channels[gIdx];
+        if (!chNow) return;
+        var btn = this;
+        btn.disabled = true;
+        btn.textContent = "⏳";
+        api("/api/ott/admin/test-channels", "POST", {
+          items: [{ globalIdx: gIdx, name: chNow.name, group: chNow.group, url: chNow.url }]
+        }).then(function(res) {
+          var one = res && res.results && res.results[0];
+          if (one) {
+            var pos = st.results.findIndex(function(x) { return x.globalIdx === gIdx; });
+            if (pos >= 0) st.results[pos] = one;
+            else st.results.unshift(one);
+          }
+          renderChannelTesterPanel();
+        }).catch(function(err) {
+          btn.disabled = false;
+          btn.textContent = "🔄 Re-test";
+          alert("Error al re-testear: " + err.message);
+        });
+      };
+    }
+  }
+
+  function runChannelTester(scope) {
+    var st = getTesterState();
+    var queue = [];
+    CURRENT_PL.channels.forEach(function(c, idx) {
+      if (scope === "group" && c.group !== CURRENT_GROUP) return;
+      queue.push({ globalIdx: idx, name: c.name, group: c.group, url: c.url });
+    });
+    if (!queue.length) { alert("No hay canales en este alcance."); return; }
+
+    st.open = true;
+    st.running = true;
+    st.stop = false;
+    st.total = queue.length;
+    st.done = 0;
+    st.results = [];
+    renderChannelTesterPanel();
+
+    var batchSize = 12;
+    function nextBatch(offset) {
+      if (st.stop || offset >= queue.length) {
+        st.running = false;
+        renderChannelTesterPanel();
+        return;
+      }
+      var slice = queue.slice(offset, offset + batchSize);
+      api("/api/ott/admin/test-channels", "POST", { items: slice }).then(function(res) {
+        if (st.stop) return;
+        var list = (res && Array.isArray(res.results)) ? res.results : [];
+        st.results = st.results.concat(list);
+        st.done += slice.length;
+        renderChannelTesterPanel();
+        nextBatch(offset + batchSize);
+      }).catch(function(err) {
+        st.running = false;
+        renderChannelTesterPanel();
+        alert("Error probando canales: " + err.message);
+      });
+    }
+    nextBatch(0);
+  }
+
+  document.getElementById("btnTestPlaylistChannels").onclick = function() {
+    var st = getTesterState();
+    st.open = !st.open;
+    renderChannelTesterPanel();
+  };
+  if (getTesterState().open) renderChannelTesterPanel();
   document.getElementById("btnSyncSource").onclick = function() {
     var button = this; button.disabled = true; button.textContent = "Actualizando…";
     api("/api/ott/admin/playlist/sync-source", "POST", { id: CURRENT_PL.id }).then(function(res) {

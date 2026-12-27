@@ -303,6 +303,52 @@ function verify(token) {
   } catch (e) { return null; }
 }
 
+const OTT_DEVICE_COOKIE = 'ott_device_auth';
+function setDeviceAuthCookie(res, deviceId, token, login) {
+  if (!res || typeof res.setHeader !== 'function' || !deviceId || !token) return;
+  try {
+    const payload = encodeURIComponent(JSON.stringify({
+      d: String(deviceId),
+      t: String(token),
+      l: String(login || '')
+    }));
+    res.setHeader('Set-Cookie', OTT_DEVICE_COOKIE + '=' + payload + '; Path=/; Max-Age=31536000; SameSite=Lax');
+  } catch (e) {}
+}
+
+function clearDeviceAuthCookie(res) {
+  if (!res || typeof res.setHeader !== 'function') return;
+  try {
+    res.setHeader('Set-Cookie', OTT_DEVICE_COOKIE + '=; Path=/; Max-Age=0; SameSite=Lax');
+  } catch (e) {}
+}
+
+function parseDeviceAuthCookie(req) {
+  const rawHeader = req && req.headers && req.headers.cookie;
+  if (!rawHeader || typeof rawHeader !== 'string') return null;
+  const parts = rawHeader.split(';');
+  for (let i = 0; i < parts.length; i++) {
+    const kv = parts[i].trim();
+    if (kv.indexOf(OTT_DEVICE_COOKIE + '=') === 0) {
+      const rawVal = kv.slice(OTT_DEVICE_COOKIE.length + 1).trim();
+      if (!rawVal) return null;
+      try {
+        const parsed = JSON.parse(decodeURIComponent(rawVal));
+        if (parsed && typeof parsed === 'object' && parsed.d && parsed.t) {
+          return {
+            deviceId: String(parsed.d),
+            token: String(parsed.t),
+            login: String(parsed.l || '')
+          };
+        }
+      } catch (e) {
+        return null;
+      }
+    }
+  }
+  return null;
+}
+
 const BOOT_PROXY_SALT = crypto.randomBytes(16).toString('hex');
 function getProxySecretKey() {
   const material = process.env.OTT_PROXY_SECRET || process.env.TOKEN_SECRET || process.env.ADMIN_KEY || process.env.MONGODB_URI || BOOT_PROXY_SALT;
@@ -1386,6 +1432,55 @@ async function handle(req, res, pathname, query, body) {
     const name = sanitizeDeviceText(body.name || body.platform, 'SmartTV');
     const platform = sanitizeDeviceText(body.platform, '');
 
+    // Recuperación automática para WebViews de Android (MSX, Downloader, salto HTTP<->HTTPS)
+    // donde localStorage se perdió al retroceder pero la cookie HTTP persiste con un dispositivo válido.
+    if (!body.forceNewCode) {
+      const ck = parseDeviceAuthCookie(req);
+      const ckUid = ck && ck.token ? verify(ck.token) : null;
+      const ckDevId = ck && ck.deviceId ? sanitizeDeviceId(ck.deviceId) : '';
+      if (ckUid && ckDevId) {
+        const [ckDev, reqDev] = await Promise.all([
+          findById(cols.devices, ckDevId),
+          ckDevId !== devId ? findById(cols.devices, devId) : Promise.resolve(null)
+        ]);
+        if (!reqDev && ckDev) {
+          let activeOwner = null;
+          let activeToken = ck.token;
+          if (String(ckDev.userId) === String(ckUid)) {
+            const u = await findById(cols.users, ckUid);
+            if (u && !expired(u)) activeOwner = u;
+          } else if (ckDev.reassignedFrom && String(ckDev.reassignedFrom) === String(ckUid)) {
+            const u = await findById(cols.users, ckDev.userId);
+            if (u && !expired(u)) {
+              activeOwner = u;
+              activeToken = sign(u._id);
+            }
+          }
+          if (activeOwner) {
+            const playlists = await cols.playlists.find({}, PLAYLIST_METADATA_PROJECTION);
+            const ids = (ckDev.playlists || []).map(String);
+            setDeviceAuthCookie(res, String(ckDev._id), activeToken, activeOwner.login);
+            return json(res, 200, {
+              ok: true,
+              restored: true,
+              activated: true,
+              deviceId: String(ckDev._id),
+              token: activeToken,
+              user: { id: activeOwner._id, login: activeOwner.login },
+              playlists: buildAssignedPlaylists(playlists, ids),
+              showcaseAdditions: buildCatalogShowcase(playlists, ids),
+              paymentDueDate: ckDev.paymentDueDate || '',
+              subscription: await deviceSubscription(cols, ckDev, activeOwner),
+              serverDate: require('./payment-ledger').limaDate()
+            });
+          }
+        }
+        if (!ckDev) clearDeviceAuthCookie(res);
+      } else if (ck) {
+        clearDeviceAuthCookie(res);
+      }
+    }
+
     const now = Date.now();
     const allCodes = await cols.codes.find({});
     const existing = allCodes.filter((c) => c && c.deviceId === devId && !c.activated && c.expiresAt > (now + 60 * 1000));
@@ -1461,11 +1556,20 @@ async function handle(req, res, pathname, query, body) {
 
     if (item.activated) {
       const dev = await findById(cols.devices, item.deviceId);
-      if (!dev || String(dev.userId) !== String(item.userId)) return json(res, 401, { ok: false, error: 'no-device' });
+      if (!dev || String(dev.userId) !== String(item.userId)) {
+        const ck = parseDeviceAuthCookie(req);
+        if (ck && ck.deviceId === String(item.deviceId)) clearDeviceAuthCookie(res);
+        return json(res, 401, { ok: false, error: 'no-device' });
+      }
       const user = await findById(cols.users, item.userId);
-      if (!user || expired(user)) return json(res, 401, { ok: false, error: 'blocked' });
+      if (!user || expired(user)) {
+        const ck = parseDeviceAuthCookie(req);
+        if (ck && ck.deviceId === String(item.deviceId)) clearDeviceAuthCookie(res);
+        return json(res, 401, { ok: false, error: 'blocked' });
+      }
       const playlists = await cols.playlists.find({}, PLAYLIST_METADATA_PROJECTION);
       const ids = (dev.playlists || []).map(String);
+      setDeviceAuthCookie(res, String(dev._id), item.token, user.login);
       return json(res, 200, {
         ok: true,
         activated: true,
@@ -1576,6 +1680,7 @@ async function handle(req, res, pathname, query, body) {
     const devPls = (dev && dev.playlists ? dev.playlists : []).map(String);
     const mine = buildAssignedPlaylists(pls, devPls);
     const showcaseAdditions = buildCatalogShowcase(pls, devPls);
+    setDeviceAuthCookie(res, String(dev._id), body.token, user.login);
     return json(res, 200, { ok: true, device: { id: dev._id, name: dev.name }, playlists: mine, showcaseAdditions,
       paymentDueDate: dev.paymentDueDate || '', subscription: await deviceSubscription(cols, dev, user), serverDate: require('./payment-ledger').limaDate() });
   }
@@ -1583,7 +1688,13 @@ async function handle(req, res, pathname, query, body) {
   // ---- TV: botón rojo = refrescar carpetas asignadas ----
   if (pathname === '/api/ott/feed' && req.method === 'GET') {
     const a = await authedDevice(body, query);
-    if (a.err) return json(res, 401, { ok: false, error: a.err });
+    if (a.err) {
+      const ck = parseDeviceAuthCookie(req);
+      const reqDevId = String(body.deviceId || query.deviceId || '').trim();
+      if (ck && (!reqDevId || ck.deviceId === reqDevId)) clearDeviceAuthCookie(res);
+      return json(res, 401, { ok: false, error: a.err });
+    }
+    setDeviceAuthCookie(res, String(a.dev._id), a.reassignedToken || body.token || query.token, a.reassignedLogin || a.user.login);
     let devPls = (a.dev.playlists || []).map(String);
     if (devPls.length === 0) {
       const allDevs = await a.cols.devices.find({});
@@ -2444,6 +2555,90 @@ function fetchWithRedirects(targetUrl, options, maxRedirects, callback) {
       const parsed = parseM3uText(text);
       return json(res, 200, { ok: true, channels: parsed.channels, groups: parsed.groups, added: merged.added, updated: merged.updated });
     }
+    if (sub === 'test-channels' && req.method === 'POST') {
+      const items = Array.isArray(body.items) ? body.items.slice(0, 25) : [];
+      if (!items.length) return json(res, 400, { ok: false, error: 'Faltan canales para probar' });
+
+      async function probeOne(item) {
+        const rawUrl = String((item && item.url) || '').trim();
+        const outBase = {
+          globalIdx: item && item.globalIdx,
+          name: String((item && item.name) || ''),
+          group: String((item && item.group) || ''),
+          url: rawUrl
+        };
+        if (!/^https?:\/\//i.test(rawUrl)) {
+          return { ...outBase, ok: false, status: 0, latencyMs: 0, reason: 'URL inválida' };
+        }
+        try {
+          await assertSafeRemoteUrl(rawUrl);
+        } catch (e) {
+          return { ...outBase, ok: false, status: 0, latencyMs: 0, reason: 'URL bloqueada/privada' };
+        }
+
+        const started = Date.now();
+        const ctl = new AbortController();
+        const timer = setTimeout(() => ctl.abort(), 7000);
+        try {
+          const r = await fetch(rawUrl, {
+            method: 'GET',
+            redirect: 'follow',
+            headers: {
+              'User-Agent': 'VLC/3.0.18 LibVLC/3.0.18',
+              'Accept': '*/*'
+            },
+            signal: ctl.signal
+          });
+          const latencyMs = Date.now() - started;
+          const ct = String(r.headers.get('content-type') || '').toLowerCase();
+          if (!r.ok) {
+            try { ctl.abort(); } catch (_) {}
+            return { ...outBase, ok: false, status: r.status, latencyMs, reason: 'HTTP ' + r.status };
+          }
+          const isPlaylistOrText = /\.m3u8?(?:[?#]|$)/i.test(rawUrl) || ct.includes('mpegurl') || ct.includes('text/html') || ct.includes('text/plain');
+          if (isPlaylistOrText) {
+            let sample = '';
+            try {
+              const reader = r.body && r.body.getReader ? r.body.getReader() : null;
+              if (reader) {
+                const chunk = await reader.read();
+                if (chunk && chunk.value) sample = Buffer.from(chunk.value).toString('utf8').slice(0, 4096);
+                try { await reader.cancel(); } catch (_) {}
+              } else {
+                sample = (await r.text()).slice(0, 4096);
+              }
+            } catch (_) {}
+            const lowerSample = sample.toLowerCase();
+            if (ct.includes('text/html') || lowerSample.includes('<html') || lowerSample.includes('<!doctype')) {
+              return { ...outBase, ok: false, status: r.status, latencyMs, reason: 'Devuelve HTML (caído/bloqueado)' };
+            }
+            if ((/\.m3u8?(?:[?#]|$)/i.test(rawUrl) || ct.includes('mpegurl')) && sample && !sample.includes('#EXTM3U')) {
+              return { ...outBase, ok: false, status: r.status, latencyMs, reason: 'M3U8 sin #EXTM3U' };
+            }
+          } else {
+            try { ctl.abort(); } catch (_) {}
+          }
+          return { ...outBase, ok: true, status: r.status, latencyMs, reason: 'OK' };
+        } catch (err) {
+          const latencyMs = Date.now() - started;
+          const msg = (err && err.name === 'AbortError') ? 'Timeout (>7s)' : ((err && err.message) || 'Sin conexión');
+          return { ...outBase, ok: false, status: 0, latencyMs, reason: msg.slice(0, 60) };
+        } finally {
+          clearTimeout(timer);
+        }
+      }
+
+      const results = new Array(items.length);
+      let cursor = 0;
+      const workers = Array.from({ length: Math.min(6, items.length) }, async () => {
+        while (cursor < items.length) {
+          const idx = cursor++;
+          results[idx] = await probeOne(items[idx]);
+        }
+      });
+      await Promise.all(workers);
+      return json(res, 200, { ok: true, results });
+    }
     if (sub === 'playlist/save-channels' && req.method === 'POST') {
       if (!body.id || !Array.isArray(body.channels)) return json(res, 400, { ok: false, error: 'id+channels' });
       const prevPl = await cols.playlists.findOne({ _id: String(body.id) });
@@ -2492,12 +2687,14 @@ function fetchWithRedirects(targetUrl, options, maxRedirects, callback) {
       } });
       invalidatePlaylistsMetadataCache();
       invalidateCatalogHostIndex();
-      Promise.resolve().then(async () => {
-        try {
-          const autosync = require('./dropbox-autosync');
-          await autosync.flushMatchedPendingSeries(cols, makeInternalAdminApiCall(cols, host));
-        } catch (_) {}
-      });
+      if (!body._fromAutosync) {
+        Promise.resolve().then(async () => {
+          try {
+            const autosync = require('./dropbox-autosync');
+            await autosync.flushMatchedPendingSeries(cols, makeInternalAdminApiCall(cols, host));
+          } catch (_) {}
+        });
+      }
       return json(res, 200, { ok: true, count: body.channels.length });
     }
 
@@ -2590,6 +2787,27 @@ function fetchWithRedirects(targetUrl, options, maxRedirects, callback) {
         if (action === 'dropbox-oauth-code' && req.method === 'POST') {
           await autosync.exchangeDropboxAuthCode(cols, String(body.code || ''));
           return json(res, 200, await autosync.getAdminSummary(cols));
+        }
+        if (action === 'playlist-groups' && req.method === 'GET') {
+          const groups = await autosync.getPlaylistGroups({
+            apiCall: internalCall,
+            playlistId: String(query.id || '')
+          });
+          return json(res, 200, { ok: true, groups });
+        }
+        if (action === 'update-destination' && req.method === 'POST') {
+          const moveResult = await autosync.updateHistoryDestination({
+            cols,
+            apiCall: internalCall,
+            kind: String(body.kind || ''),
+            oldPlaylistId: String(body.oldPlaylistId || ''),
+            oldGroup: String(body.oldGroup || ''),
+            proxyUrl: String(body.proxyUrl || ''),
+            newPlaylistId: String(body.newPlaylistId || ''),
+            newGroup: String(body.newGroup || '')
+          });
+          const summary = await autosync.getAdminSummary(cols);
+          return json(res, 200, { ...summary, moveResult });
         }
       } catch (errAuto) {
         return json(res, 400, { ok: false, error: (errAuto && errAuto.message) || 'Error en autosync' });
