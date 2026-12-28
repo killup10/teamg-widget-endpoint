@@ -10,7 +10,8 @@ const TEMP_FILE_RE = /(?:^\.|~$|\.(?:part|crdownload|tmp|partial|dropbox|ds_stor
 const MOVIE_FOLDER_TO_PLAYLIST = {
   'cine 2026': { playlistId: '9a13a2e0159629af', playlistName: 'Cine 2026', kind: 'cine2026', is4k: false, slugSuffix: '26' },
   'cine 4k': { playlistId: 'da180f29ef46250f', playlistName: 'Cine 4K UHD', kind: 'cine4k', is4k: true, slugSuffix: '4k' },
-  'cine por genero': { playlistId: '78fc2c81be614db8', playlistName: 'Cine por Genero', kind: 'cinegenero', is4k: false, slugSuffix: '' }
+  'cine por genero': { playlistId: '78fc2c81be614db8', playlistName: 'Cine por Genero', kind: 'cinegenero', is4k: false, slugSuffix: '' },
+  'cine por categoria': { playlistId: '78fc2c81be614db8', playlistName: 'Cine por Genero', kind: 'cinegenero', is4k: false, slugSuffix: '' }
 };
 
 // Series root folders -> candidate playlist IDs (for existing-series search) & default suggested playlist ID (if single-playlist root)
