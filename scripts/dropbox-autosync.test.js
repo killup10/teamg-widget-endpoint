@@ -388,5 +388,16 @@ assert.equal(autosync.mapMovieGenreToGroup([28, 12], 'Accion X', 'cinegenero'), 
     global.fetch = origFetch;
   }
 
+  const rarExt = require('./extract-rars');
+  assert.deepEqual(rarExt.classifyRarVolume('Pelicula.2026.part1.rar'), {
+    isArchive: true,
+    isFirstVolume: true,
+    baseStem: 'Pelicula.2026',
+    kind: 'multipart_rar',
+    partNum: 1
+  });
+  assert.equal(rarExt.classifyRarVolume('Pelicula.2026.part2.rar').isFirstVolume, false);
+  assert.equal(rarExt.classifyRarVolume('Pelicula.2026.rar').isFirstVolume, true);
+
   console.log('dropbox-autosync.test.js PASSED (card bytes:', cardBuf.length + ')');
 })();
