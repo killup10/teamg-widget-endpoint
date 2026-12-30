@@ -2186,13 +2186,14 @@ body.smart-tv #player-music-yt-container { width:200px !important; height:200px 
 
   <!-- MODAL: REPRODUCTOR DE TRAILER OFICIAL -->
   <div id="trailer-modal" style="display:none; position:fixed; top:0; left:0; width:100%; height:100%; z-index:9999; background:rgba(0,0,0,0.96);">
-    <div style="height:64px; padding:10px 24px; display:flex; display:-webkit-flex; justify-content:space-between; align-items:center; background:#190610; border-bottom:1px solid rgba(255,255,255,0.15);">
+    <div style="position:absolute; top:0; left:0; right:0; height:64px; padding:10px 24px; display:flex; display:-webkit-flex; justify-content:space-between; align-items:center; background:#190610; border-bottom:1px solid rgba(255,255,255,0.15);">
       <div style="font-size:20px; font-weight:bold; color:#ffcc00;" id="trailerModalTitle">🎬 Tráiler oficial</div>
       <div id="btnTrailerClose" class="round-icon-btn" style="width:48px; height:48px; line-height:44px; background:#e52945; border-color:#e52945; color:#ffffff; font-size:22px; cursor:pointer;" title="Cerrar tráiler (Retroceder)">✕</div>
     </div>
-    <div style="width:100%; height:calc(100% - 64px); display:flex; display:-webkit-flex; justify-content:center; align-items:center;">
+    <div style="position:absolute; top:64px; left:0; right:0; bottom:0; width:100%; display:flex; display:-webkit-flex; justify-content:center; align-items:center;">
       <video id="trailerVideo" style="display:none; width:90%; height:86%; border:2px solid rgba(255,255,255,0.25); border-radius:8px; background:#000000;" controls autoplay playsinline webkit-playsinline></video>
-      <iframe id="trailerIframe" style="display:none; width:90%; height:86%; border:2px solid rgba(255,255,255,0.25); border-radius:8px; background:#000000;" src="" frameborder="0" allow="autoplay; encrypted-media" allowfullscreen></iframe>
+      <div id="trailerYtContainer" style="display:none; width:90%; height:86%; border:2px solid rgba(255,255,255,0.25); border-radius:8px; background:#000000; overflow:hidden;"></div>
+      <iframe id="trailerIframe" style="display:none; width:90%; height:86%; border:2px solid rgba(255,255,255,0.25); border-radius:8px; background:#000000;" src="" frameborder="0" referrerpolicy="strict-origin-when-cross-origin" allow="autoplay; encrypted-media; fullscreen; picture-in-picture" allowfullscreen></iframe>
     </div>
   </div>
 
@@ -2408,7 +2409,6 @@ function appendOttProxyAuth(proxyUrl) {
   return out;
 }
 
-
 function fitTvImage(img) {
   if (!img || !img.parentNode) return;
   var box = img.parentNode;
@@ -2615,8 +2615,11 @@ function isBlueKey(kc, e) {
 }
 function isBackKey(kc, e) {
   if (kc === 461 || kc === 8 || kc === 27 || kc === 10009 || kc === 283 || kc === 88 || kc === 166) return true;
-  if (kc === 4 && typeof navigator !== 'undefined' && /Android|BRAVIA|GoogleTV|AFT[A-Z]/i.test(navigator.userAgent || '')) return true;
-  if (e && (e.key === 'Back' || e.key === 'GoBack' || e.key === 'Escape' || e.key === 'BrowserBack' || e.key === 'HistoryBack')) return true;
+  if (kc === 4 && typeof navigator !== 'undefined') {
+    var uaBack = navigator.userAgent || '';
+    if (/Android|BRAVIA|GoogleTV|AFT[A-Z]|wv\)/i.test(uaBack) || (/Linux/i.test(uaBack) && !/Tizen|Web0S|webOS|NetCast|Maple|SmartHub|SMART-TV/i.test(uaBack))) return true;
+  }
+  if (e && (e.key === 'Back' || e.key === 'GoBack' || e.key === 'Escape' || e.key === 'BrowserBack' || e.key === 'HistoryBack' || e.key === 'NavigateBackward')) return true;
   return false;
 }
 
@@ -3223,7 +3226,48 @@ function loadRecentFromStorage() {
   return merged;
 }
 
+var OTT_AUTH_COOKIE_NAME = 'ott_device_auth';
+
+function readAuthBackupCookie() {
+  try {
+    if (typeof document === 'undefined' || !document || typeof document.cookie !== 'string' || !document.cookie) return null;
+    var parts = document.cookie.split(';');
+    for (var i = 0; i < parts.length; i++) {
+      var kv = parts[i].replace(/^\s+|\s+$/g, '');
+      if (kv.indexOf(OTT_AUTH_COOKIE_NAME + '=') === 0) {
+        var rawVal = kv.slice(OTT_AUTH_COOKIE_NAME.length + 1);
+        if (!rawVal) return null;
+        var parsed = JSON.parse(decodeURIComponent(rawVal));
+        if (parsed && typeof parsed === 'object' && parsed.d) {
+          return parsed;
+        }
+      }
+    }
+  } catch (eCkRead) {}
+  return null;
+}
+
+function writeAuthBackupCookie(authObj) {
+  try {
+    if (typeof document === 'undefined' || !document || !authObj || !authObj.deviceId || !authObj.token) return;
+    var payload = encodeURIComponent(JSON.stringify({
+      d: String(authObj.deviceId),
+      t: String(authObj.token),
+      l: String(authObj.login || '')
+    }));
+    document.cookie = OTT_AUTH_COOKIE_NAME + '=' + payload + '; Path=/; Max-Age=31536000; SameSite=Lax';
+  } catch (eCkWrite) {}
+}
+
+function clearAuthBackupCookie() {
+  try {
+    if (typeof document === 'undefined' || !document) return;
+    document.cookie = OTT_AUTH_COOKIE_NAME + '=; Path=/; Max-Age=0; SameSite=Lax';
+  } catch (eCkClr) {}
+}
+
 function loadStorage() {
+  var restoredFromCookie = false;
   try {
     var rawAuth = localStorage.getItem('ott_auth');
     if (rawAuth) state.auth = JSON.parse(rawAuth);
@@ -3231,9 +3275,26 @@ function loadStorage() {
     var rawFav = localStorage.getItem('ott_favs');
     if (rawFav) state.favorites = JSON.parse(rawFav);
   } catch (e) {}
+
+  var ckAuth = readAuthBackupCookie();
+  if (ckAuth && ckAuth.d) {
+    if (!state.auth.token && ckAuth.t) {
+      state.auth.deviceId = String(ckAuth.d);
+      state.auth.token = String(ckAuth.t);
+      if (!state.auth.login && ckAuth.l) state.auth.login = String(ckAuth.l);
+      delete state.auth.pendingActivationCode;
+      delete state.auth.pendingActivationExpires;
+      restoredFromCookie = true;
+    } else if (!state.auth.deviceId) {
+      state.auth.deviceId = String(ckAuth.d);
+      restoredFromCookie = true;
+    }
+  }
   
   if (!state.auth.deviceId) {
     state.auth.deviceId = 'netcast-' + Math.random().toString(36).substring(2, 10);
+    saveStorage();
+  } else if (restoredFromCookie) {
     saveStorage();
   }
   loadRecentFromStorage();
@@ -3280,8 +3341,41 @@ function resetPlaybackPreferences() {
 
 function saveStorage() {
   try {
-    localStorage.setItem('ott_auth', JSON.stringify(state.auth));
-    localStorage.setItem('ott_favs', JSON.stringify(state.favorites));
+    // Evita que una instancia restaurada desde BFCache con token vacío borre una activación ya guardada.
+    if (state && state.auth && !state.auth.token && !state._explicitAuthRevoke) {
+      var prevStored = null;
+      if (typeof localStorage !== 'undefined' && localStorage) {
+        var prevRaw = localStorage.getItem('ott_auth');
+        if (prevRaw) {
+          try { prevStored = JSON.parse(prevRaw); } catch (ePrev) {}
+        }
+      }
+      if (prevStored && prevStored.token) {
+        state.auth.token = prevStored.token;
+        if (prevStored.deviceId) state.auth.deviceId = prevStored.deviceId;
+        if (!state.auth.login && prevStored.login) state.auth.login = prevStored.login;
+        delete state.auth.pendingActivationCode;
+        delete state.auth.pendingActivationExpires;
+      } else {
+        var ckPrev = readAuthBackupCookie();
+        if (ckPrev && ckPrev.t && ckPrev.d) {
+          state.auth.token = String(ckPrev.t);
+          state.auth.deviceId = String(ckPrev.d);
+          if (!state.auth.login && ckPrev.l) state.auth.login = String(ckPrev.l);
+          delete state.auth.pendingActivationCode;
+          delete state.auth.pendingActivationExpires;
+        }
+      }
+    }
+    if (typeof localStorage !== 'undefined' && localStorage) {
+      localStorage.setItem('ott_auth', JSON.stringify(state.auth));
+      localStorage.setItem('ott_favs', JSON.stringify(state.favorites));
+    }
+    if (state && state._explicitAuthRevoke) {
+      clearAuthBackupCookie();
+    } else if (state && state.auth && state.auth.deviceId && state.auth.token) {
+      writeAuthBackupCookie(state.auth);
+    }
   } catch (e) {}
 }
 
@@ -3768,6 +3862,35 @@ function requestActivationCode() {
     platform: detectedPlatform()
   }, function(st, res) {
     if (state.auth.token) { updateAccountCard(); return; }
+    if (st === 200 && res && res.ok && res.restored && res.token && res.deviceId) {
+      stopActivationPolling();
+      state.auth.deviceId = res.deviceId;
+      state.auth.token = res.token;
+      if (res.user && res.user.login) state.auth.login = res.user.login;
+      state.auth.password = '';
+      state.activationCode = '';
+      delete state.auth.pendingActivationCode;
+      delete state.auth.pendingActivationExpires;
+      state.paymentDueDate = res.paymentDueDate || '';
+      state.paymentServerDate = res.serverDate || '';
+      state.subscription = res.subscription || null;
+      state.showcaseAdditions = res.showcaseAdditions || [];
+      if (typeof saveStorage === 'function') saveStorage();
+      if (typeof updateOptionsDisplay === 'function') updateOptionsDisplay();
+      else updateAccountCard();
+      if (state.screen === 'options' && typeof closeOptions === 'function') closeOptions();
+      if (res.playlists && res.playlists.length > 0) {
+        state.playlists = res.playlists;
+        if (state.playlists.length === 1 && typeof loadPlaylistContent === 'function') {
+          loadPlaylistContent(state.playlists[0]);
+        } else if (typeof renderPlaylistsView === 'function') {
+          renderPlaylistsView();
+        }
+      } else if (typeof fetchFeed === 'function') {
+        fetchFeed();
+      }
+      return;
+    }
     if (st === 200 && res && res.ok) {
       state.activationCode = res.code;
       state.activationExpiresAt = res.expiresAt;
@@ -3823,8 +3946,14 @@ function startActivationPolling() {
         saveStorage();
         updateOptionsDisplay();
 
-        setTimeout(function() {
-          closeOptions();
+        if (state._activationCloseTimer && typeof clearTimeout === 'function') {
+          clearTimeout(state._activationCloseTimer);
+        }
+        state._activationCloseTimer = setTimeout(function() {
+          state._activationCloseTimer = null;
+          if (state.screen === 'options') {
+            closeOptions();
+          }
           state.showcaseAdditions = res.showcaseAdditions || [];
           if (res.playlists && res.playlists.length > 0) {
             state.playlists = res.playlists;
@@ -3888,7 +4017,7 @@ function openOptions() {
     var chkDev = state.auth.deviceId || '';
     apiCall('GET', '/api/ott/feed?token=' + encodeURIComponent(chkToken) + '&deviceId=' + encodeURIComponent(chkDev) + '&_opt=' + (new Date()).getTime(), null, function(st, res) {
       if (!state.auth || state.auth.token !== chkToken || state.auth.deviceId !== chkDev) return;
-      if (st === 401 && (!res || res.ok === false)) {
+      if (st === 401 && res && res.ok === false && (!res.error || /^(no-device|blocked|no-user|no-auth)$/.test(res.error))) {
         state.playlists = [];
         state.channels = [];
         state.groups = [];
@@ -3905,7 +4034,9 @@ function openOptions() {
         state.activationCode = '';
         delete state.auth.pendingActivationCode;
         delete state.auth.pendingActivationExpires;
+        state._explicitAuthRevoke = true;
         saveStorage();
+        state._explicitAuthRevoke = false;
         try { if (typeof localStorage !== 'undefined' && localStorage) localStorage.removeItem(getFeedCacheKey()); } catch (eFcDel) {}
         if (typeof clearChannelGridViewCache === 'function') clearChannelGridViewCache();
         renderPlaylistsView();
@@ -4018,7 +4149,9 @@ function doSaveAndLogin() {
       if (st2 !== 200 || !res2 || res2.ok === false) {
         if (st2 === 401 || st2 === 403) {
           state.auth.token = '';
+          state._explicitAuthRevoke = true;
           saveStorage();
+          state._explicitAuthRevoke = false;
           if (typeof updateAccountCard === 'function') updateAccountCard();
         }
         showToast((res2 && res2.error) || 'No se pudo vincular la TV. Intenta nuevamente.');
@@ -4030,7 +4163,7 @@ function doSaveAndLogin() {
       state.paymentDueDate = res2.paymentDueDate || '';
       state.paymentServerDate = res2.serverDate || '';
       state.subscription = res2.subscription || null;
-      state.showcaseAdditions = (res2 && res2.showcaseAdditions) || [];
+      state.showcaseAdditions = res2.showcaseAdditions || [];
       saveStorage();
       if (res2 && res2.playlists && res2.playlists.length > 0) {
         state.playlists = res2.playlists;
@@ -4165,7 +4298,7 @@ function fetchFeed(forceFresh) {
         if (!hydratedFromCache) showToast(state.playlists.length + ' categorías disponibles.');
         if (typeof schedulePlaylistPrefetch === 'function') schedulePlaylistPrefetch();
       }
-    } else if (st === 401) {
+    } else if (st === 401 && res && res.ok === false && (!res.error || /^(no-device|blocked|no-user|no-auth)$/.test(res.error))) {
       var errCode = (res && res.error) || '';
       if (errCode === 'no-auth' && state.auth.login && state.auth.password) {
         showToast('Renovando sesión...');
@@ -4187,14 +4320,16 @@ function fetchFeed(forceFresh) {
         state.activationCode = '';
         delete state.auth.pendingActivationCode;
         delete state.auth.pendingActivationExpires;
+        state._explicitAuthRevoke = true;
         saveStorage();
+        state._explicitAuthRevoke = false;
         try { if (typeof localStorage !== 'undefined' && localStorage) localStorage.removeItem(getFeedCacheKey()); } catch (eFcDel) {}
         if (typeof clearChannelGridViewCache === 'function') clearChannelGridViewCache();
         renderPlaylistsView();
         openOptions();
         showToast('Dispositivo desvinculado. Actívalo con el código en pantalla.');
       }
-    } else if (st >= 500 || st === 0) {
+    } else if (st >= 500 || st === 0 || st === 401) {
       if (!state._feedRetries) state._feedRetries = 0;
       if (state._feedRetries < 4) {
         state._feedRetries++;
@@ -4855,6 +4990,202 @@ function closeSeriesDetail() {
 }
 
 var trailerGen = 0; // Cada apertura/cierre invalida callbacks pendientes
+var ytTrailerPlayer = null;
+var _pendingTrailerYt = null;
+var _trailerYtTimers = [];
+
+function clearTrailerTimers() {
+  for (var i = 0; i < _trailerYtTimers.length; i++) {
+    clearTimeout(_trailerYtTimers[i]);
+  }
+  _trailerYtTimers = [];
+}
+
+function destroyTrailerYtPlayer() {
+  clearTrailerTimers();
+  _pendingTrailerYt = null;
+  if (ytTrailerPlayer) {
+    try { if (typeof ytTrailerPlayer.stopVideo === 'function') ytTrailerPlayer.stopVideo(); } catch (e1) {}
+    try { if (typeof ytTrailerPlayer.destroy === 'function') ytTrailerPlayer.destroy(); } catch (e2) {}
+    ytTrailerPlayer = null;
+  }
+  var ytWrap = $('trailerYtContainer');
+  if (ytWrap) {
+    ytWrap.innerHTML = '';
+    ytWrap.style.display = 'none';
+  }
+}
+
+function extractYouTubeVideoId(url) {
+  if (!url) return '';
+  var str = String(url).trim();
+  var m = str.match(/(?:youtube(?:-nocookie)?\.com\/(?:watch\?(?:.*&)?v=|embed\/|shorts\/)|youtu\.be\/)([a-zA-Z0-9_-]{11})/i);
+  return m ? m[1] : '';
+}
+
+function isDropboxMediaUrl(url) {
+  return !!url && /^https?:\/\/(?:www\.|dl\.)?dropbox(?:usercontent)?\.com\//i.test(String(url).trim());
+}
+
+function normalizeDropboxMediaUrl(url) {
+  if (!isDropboxMediaUrl(url)) return url;
+  var str = String(url).trim();
+  if (/\/cd\/\d+\//i.test(str)) return str;
+  // dl.dropbox.com y dl.dropboxusercontent.com sin dl=0/dl=1 ya entregan el archivo directo inline;
+  // conservarlos exactos para que coincidan con el M3U (p. ej. /api/ott/android-audio/prepare).
+  if (/^https?:\/\/dl\.dropbox(?:usercontent)?\.com\//i.test(str) && !/[?&]dl=[01](?:&|#|$)/i.test(str)) {
+    return str;
+  }
+  var hashIdx = str.indexOf('#');
+  var hash = '';
+  if (hashIdx !== -1) {
+    hash = str.substring(hashIdx);
+    str = str.substring(0, hashIdx);
+  }
+  var qIdx = str.indexOf('?');
+  var base = qIdx !== -1 ? str.substring(0, qIdx) : str;
+  var query = qIdx !== -1 ? str.substring(qIdx + 1) : '';
+  var parts = query ? query.split('&') : [];
+  var kept = [];
+  for (var i = 0; i < parts.length; i++) {
+    var p = parts[i];
+    if (!p) continue;
+    var k = p.split('=')[0].toLowerCase();
+    if (k === 'dl' || k === 'raw') continue;
+    kept.push(p);
+  }
+  kept.push('raw=1');
+  return base + '?' + kept.join('&') + hash;
+}
+
+function buildTrailerEmbedUrl(videoId) {
+  var winOrigin = (typeof window !== 'undefined' && window.location && window.location.origin && window.location.origin.indexOf('http') === 0)
+    ? window.location.origin
+    : 'https://ott.teamg.store';
+  return 'https://www.youtube.com/embed/' + encodeURIComponent(videoId) +
+    '?autoplay=1&playsinline=1&rel=0&modestbranding=1&enablejsapi=1&origin=' + encodeURIComponent(winOrigin);
+}
+
+function showTrailerIframeFallback(videoId) {
+  destroyTrailerYtPlayer();
+  var ifr = $('trailerIframe');
+  if (ifr) {
+    ifr.style.display = 'block';
+    ifr.src = buildTrailerEmbedUrl(videoId);
+  }
+}
+
+function playYouTubeTrailerCandidate(sTitle, videoIds, idx, myGen) {
+  if (myGen !== trailerGen) return;
+  if (!videoIds || idx >= videoIds.length) {
+    showToast('⚠️ No se pudo reproducir el tráiler de ' + sTitle);
+    return;
+  }
+  var videoId = videoIds[idx];
+  var m = $('trailer-modal');
+  var ifr = $('trailerIframe');
+  var vid = $('trailerVideo');
+  var ytWrap = $('trailerYtContainer');
+
+  if ($('trailerModalTitle')) $('trailerModalTitle').textContent = '🎬 Tráiler oficial: ' + sTitle;
+  if (vid) {
+    vid.onerror = null;
+    try { vid.pause(); } catch (eV) {}
+    vid.removeAttribute('src');
+    vid.style.display = 'none';
+  }
+  if (ifr) { ifr.src = ''; ifr.style.display = 'none'; }
+  if (m) m.style.display = 'block';
+  state.screen = 'trailer';
+
+  var u = (typeof navigator !== 'undefined' && navigator.userAgent) || '';
+  var isLegacyNetcast = (u.indexOf('NetCast') !== -1 && u.indexOf('Web0S') === -1 && u.indexOf('webOS') === -1);
+  if (isLegacyNetcast || !ytWrap) {
+    showTrailerIframeFallback(videoId);
+    showToast('▶ Reproduciendo trailer');
+    return;
+  }
+
+  if (typeof YT === 'undefined' || !YT || typeof YT.Player !== 'function') {
+    _pendingTrailerYt = { title: sTitle, videoIds: videoIds, idx: idx, gen: myGen };
+    if (typeof loadYtApi === 'function') loadYtApi();
+    var waitTimer = setTimeout(function() {
+      if (myGen !== trailerGen) return;
+      if (_pendingTrailerYt && _pendingTrailerYt.gen === myGen) {
+        _pendingTrailerYt = null;
+        showTrailerIframeFallback(videoId);
+      }
+    }, 2500);
+    _trailerYtTimers.push(waitTimer);
+    return;
+  }
+
+  destroyTrailerYtPlayer();
+  ytWrap.style.display = 'block';
+  ytWrap.innerHTML = '<div id="trailer-yt-host" style="width:100%;height:100%;"></div>';
+
+  try {
+    var winOrigin = (typeof window !== 'undefined' && window.location && window.location.origin && window.location.origin.indexOf('http') === 0)
+      ? window.location.origin
+      : 'https://ott.teamg.store';
+    ytTrailerPlayer = new YT.Player('trailer-yt-host', {
+      height: '100%',
+      width: '100%',
+      videoId: videoId,
+      playerVars: {
+        autoplay: 1,
+        controls: 1,
+        fs: 1,
+        rel: 0,
+        modestbranding: 1,
+        playsinline: 1,
+        origin: winOrigin,
+        widget_referrer: 'https://ott.teamg.store/'
+      },
+      events: {
+        onReady: function(event) {
+          if (myGen !== trailerGen) return;
+          var iframe = event.target && event.target.getIframe ? event.target.getIframe() : null;
+          if (iframe) {
+            try {
+              iframe.setAttribute('allow', 'autoplay; encrypted-media; fullscreen; picture-in-picture');
+              iframe.setAttribute('referrerpolicy', 'strict-origin-when-cross-origin');
+              iframe.setAttribute('allowfullscreen', 'true');
+            } catch (eAttr) {}
+          }
+          try { event.target.playVideo(); } catch (ePlay) {}
+          // Si el navegador/WebView bloquea autoplay con sonido y queda sin iniciar, iniciar en silencio para evitar pantalla negra
+          var startGuard = setTimeout(function() {
+            if (myGen !== trailerGen || !ytTrailerPlayer) return;
+            try {
+              var st = typeof ytTrailerPlayer.getPlayerState === 'function' ? ytTrailerPlayer.getPlayerState() : -1;
+              if (st === -1 || st === 5) {
+                if (typeof ytTrailerPlayer.mute === 'function') ytTrailerPlayer.mute();
+                if (typeof ytTrailerPlayer.playVideo === 'function') ytTrailerPlayer.playVideo();
+              }
+            } catch (eGuard) {}
+          }, 2200);
+          _trailerYtTimers.push(startGuard);
+        },
+        onError: function(event) {
+          if (myGen !== trailerGen) return;
+          console.warn('YouTube trailer error code:', event && event.data);
+          if (idx + 1 < videoIds.length) {
+            showToast('Buscando otra versión del tráiler...');
+            playYouTubeTrailerCandidate(sTitle, videoIds, idx + 1, myGen);
+          } else {
+            showToast('⚠️ Tráiler restringido para reproducción externa');
+          }
+        }
+      }
+    });
+    showToast('▶ Reproduciendo trailer');
+  } catch (eYtTrailer) {
+    showTrailerIframeFallback(videoId);
+    showToast('▶ Reproduciendo trailer');
+  }
+}
+
 function openTrailerModal(title, optUrl) {
   var s = state.currentSeries;
   var sTitle = title || (s ? s.name : '');
@@ -4863,55 +5194,67 @@ function openTrailerModal(title, optUrl) {
   var myGen = trailerGen;
 
   var directUrl = optUrl || (s && s.trailerUrl ? s.trailerUrl : '');
-  var m = $('trailer-modal');
-  var ifr = $('trailerIframe');
-  var vid = $('trailerVideo');
 
   if (directUrl) {
-    showToast('🎬 Reproduciendo trailer de ' + sTitle + '...');
-    if ($('trailerModalTitle')) $('trailerModalTitle').textContent = '🎬 Tráiler oficial: ' + sTitle;
-    if (ifr) { ifr.style.display = 'none'; ifr.src = ''; }
-    if (vid) {
-      vid.style.display = 'block';
-      vid.onerror = null;
-      vid.src = directUrl;
-      vid.onerror = function() {
-        if (myGen !== trailerGen) return; // modal ya cerrado: no reabrir
-        console.log('Error en stream directo del trailer, recurriendo a YouTube...');
-        searchAndPlayYouTubeTrailer(sTitle, vid, ifr, m, myGen);
-      };
-      try { var pr = vid.play(); if (pr && pr.catch) pr.catch(function(){}); } catch (vpErr) {}
+    var directYtId = extractYouTubeVideoId(directUrl);
+    if (directYtId) {
+      playYouTubeTrailerCandidate(sTitle, [directYtId], 0, myGen);
+      return;
     }
-    if (m) m.style.display = 'block';
-    state.screen = 'trailer';
+
+    // Reproducir trailers directos del M3U con el motor completo (playItem):
+    // soporta proxy HTTPS para enlaces HTTP, HLS.js, Samsung AVPlay, LG NetCast y audio Android TV.
+    var baseItem = (s && s.trailerItem) ? s.trailerItem : null;
+    var normalizedDirectUrl = normalizeDropboxMediaUrl(directUrl);
+    var trailerItem = {
+      name: (baseItem && baseItem.name) ? baseItem.name : (sTitle + ' - Tráiler oficial'),
+      url: normalizedDirectUrl,
+      logo: (baseItem && baseItem.logo) || (s && (s.logo || s.poster)) || '',
+      group: (baseItem && baseItem.group) || (s && s.group) || 'Tráiler',
+      isTrailer: true
+    };
+    state.playingTrailer = true;
+    state.activeSeriesEpisodes = (s && s.episodes && s.episodes.length > 0) ? s.episodes : null;
+    var view = $('view-series-detail');
+    if (view) view.style.display = 'none';
+    playItem(trailerItem);
     return;
   }
 
-  searchAndPlayYouTubeTrailer(sTitle, vid, ifr, m, myGen);
+  searchAndPlayYouTubeTrailer(sTitle, myGen);
 }
 
-function searchAndPlayYouTubeTrailer(sTitle, vid, ifr, m, myGen) {
+function searchAndPlayYouTubeTrailer(sTitle, myGen) {
   showToast('🎬 Buscando trailer oficial de ' + sTitle + '...');
   apiCall('GET', '/api/ott/trailer?q=' + encodeURIComponent(sTitle), null, function(status, res) {
     if (myGen !== trailerGen) return; // el usuario ya cerró: ignorar
-    if (status === 200 && res && res.ok && res.embedUrl) {
-      if ($('trailerModalTitle')) $('trailerModalTitle').textContent = '🎬 Tráiler oficial: ' + sTitle;
-      if (vid) { vid.style.display = 'none'; try { vid.pause(); } catch(e){} vid.src = ''; }
-      if (ifr) {
-        ifr.style.display = 'block';
-        ifr.src = res.embedUrl;
+    if (status === 200 && res && res.ok) {
+      var ids = (res.videoIds && res.videoIds.length > 0)
+        ? res.videoIds
+        : (res.videoId ? [res.videoId] : []);
+      if (ids.length > 0) {
+        playYouTubeTrailerCandidate(sTitle, ids, 0, myGen);
+        return;
       }
-      if (m) m.style.display = 'block';
-      state.screen = 'trailer';
-      showToast('▶ Reproduciendo trailer');
-    } else {
-      showToast('⚠️ No se encontró trailer para ' + sTitle);
+      if (res.embedUrl) {
+        var ifr = $('trailerIframe');
+        var m = $('trailer-modal');
+        if ($('trailerModalTitle')) $('trailerModalTitle').textContent = '🎬 Tráiler oficial: ' + sTitle;
+        destroyTrailerYtPlayer();
+        if (ifr) { ifr.style.display = 'block'; ifr.src = res.embedUrl; }
+        if (m) m.style.display = 'block';
+        state.screen = 'trailer';
+        showToast('▶ Reproduciendo trailer');
+        return;
+      }
     }
+    showToast('⚠️ No se encontró trailer para ' + sTitle);
   });
 }
 
 function closeTrailerModal() {
   trailerGen++; // invalida búsquedas/errores en vuelo para que no reabran
+  destroyTrailerYtPlayer();
   var ifr = $('trailerIframe');
   if (ifr) { ifr.src = ''; ifr.style.display = 'none'; }
   var vid = $('trailerVideo');
@@ -5399,7 +5742,7 @@ function loadPlaylistContent(pl, forceFresh, onReady) {
       } catch (parseError) {
         showLoadError('Error al mostrar títulos: ' + (parseError.message || 'contenido no disponible'));
       }
-    } else if (status === 401) {
+    } else if (status === 401 && /"(no-device|blocked|no-user|no-auth)"/.test(text || '')) {
       var isRevoked = /"(no-device|blocked|no-user)"/.test(text || '');
       if (!isRevoked && state.auth.login && state.auth.password) {
         showToast('Renovando acceso...');
@@ -5421,13 +5764,15 @@ function loadPlaylistContent(pl, forceFresh, onReady) {
         state.activationCode = '';
         delete state.auth.pendingActivationCode;
         delete state.auth.pendingActivationExpires;
+        state._explicitAuthRevoke = true;
         if (typeof saveStorage === 'function') saveStorage();
+        state._explicitAuthRevoke = false;
         if (typeof clearChannelGridViewCache === 'function') clearChannelGridViewCache();
         if (typeof renderPlaylistsView === 'function') renderPlaylistsView();
         if (typeof openOptions === 'function') openOptions();
         showToast('Dispositivo desvinculado. Actívalo con el código en pantalla.');
       }
-    } else if (status >= 500 || status === 0) {
+    } else if (status >= 500 || status === 0 || status === 401) {
       if (!state._m3uRetries) state._m3uRetries = 0;
       if (state._m3uRetries < 3) {
         state._m3uRetries++;
@@ -6371,7 +6716,6 @@ function getPlAdditionsBadge(pl) {
   if (!pl || !pl.id || pl.isMusic || !pl.recentAdditions || !pl.recentAdditions.length) return '';
   if (typeof isHalloweenPl === 'function' && isHalloweenPl(pl)) return '';
   if (typeof isNavidadPl === 'function' && isNavidadPl(pl)) return '';
-  if (typeof isNavidadPl === 'function' && isNavidadPl(pl)) return '';
   var seenMs = 0;
   try {
     if (typeof localStorage !== 'undefined' && localStorage) {
@@ -6652,9 +6996,14 @@ function renderPlaylistsView() {
     $('bottom-tabs-bar').innerHTML = '';
     area.innerHTML = '<div style="text-align: center; margin-top: 100px; font-size: 20px; color: #a5929c;">' +
       'Tu catálogo todavía no está disponible.<br><br>Entra en Opciones (⚙) para vincular tu TV con TeamG Play.</div>';
+    state.currentFocusArea = 'top';
+    state.topIconIdx = 2;
   }
   updateSearchVisibility();
   updateTopBar();
+  if (!(state.channels.length > 0) && !(state.playlists && state.playlists.length > 0) && state.screen !== 'options') {
+    updateMainFocus();
+  }
 }
 
 function updateTopBar() {
@@ -7328,6 +7677,10 @@ function updateMainFocus(shouldScroll) {
     var bar = $('bottom-tabs-bar');
     if (bar && bar.children && bar.children[state.tabIdx]) {
       targetEl = bar.children[state.tabIdx];
+    } else if (!isInside) {
+      state.currentFocusArea = 'top';
+      state.topIconIdx = 2;
+      targetEl = $('btnSettings');
     }
   }
 
@@ -7519,9 +7872,13 @@ function goBackAction() {
       showToast('⚠️ Presiona una vez más ↩ Volver para salir de la aplicación');
       return;
     }
-    if (window.history && window.history.length > 1) {
+    state._allowBrowserExitOnce = true;
+    if (typeof saveStorage === 'function') saveStorage();
+    if (state._backGuardArmed && window.history && typeof window.history.go === 'function' && window.history.length > 2) {
+      window.history.go(-2);
+    } else if (window.history && window.history.length > 1) {
       window.history.back();
-    } else {
+    } else if (typeof window.close === 'function') {
       window.close();
     }
   }
@@ -7573,11 +7930,24 @@ function handleMainNav(kc, eObj) {
         return;
       }
     } else {
+      function isTopBtnVisible(idx) {
+        var groups = [$('groupBtnRefresh'), $('groupBtnEdit'), $('groupBtnSettings'), $('groupBtnClose')];
+        var btns = [$('btnRefresh'), $('btnEdit'), $('btnSettings'), $('btnClose')];
+        var g = groups[idx], b = btns[idx];
+        if (!b) return false;
+        if (g && g.style && g.style.display === 'none') return false;
+        if (b.style && b.style.display === 'none') return false;
+        return b.offsetParent !== null || (g && g.offsetParent !== null);
+      }
       if (kc === KEY.LEFT) {
-        state.topIconIdx = Math.max(0, state.topIconIdx - 1);
+        var nextL = state.topIconIdx - 1;
+        while (nextL >= 0 && !isTopBtnVisible(nextL)) nextL--;
+        if (nextL >= 0) state.topIconIdx = nextL;
         updateMainFocus(false);
       } else if (kc === KEY.RIGHT) {
-        state.topIconIdx = Math.min(3, state.topIconIdx + 1);
+        var nextR = state.topIconIdx + 1;
+        while (nextR <= 3 && !isTopBtnVisible(nextR)) nextR++;
+        if (nextR <= 3) state.topIconIdx = nextR;
         updateMainFocus(false);
       } else if (kc === KEY.DOWN) {
         if (!isInside && (state.recentContent || []).length) {
@@ -7931,7 +8301,7 @@ function updatePlayerFocus() {
 function resetPlayerOverlayTimer() {
   clearTimeout(state.hideOverlayTimer);
   state.hideOverlayTimer = setTimeout(function() {
-    if (!state.drawerOpen && !state.isPlayerHovered) {
+    if (!state.drawerOpen && !state.isPlayerHovered && !state.progressSeekActive) {
       hidePlayerOverlay();
     }
   }, 8000);
@@ -8142,6 +8512,10 @@ function advanceMusicTrack() {
 
 function advanceVodContent() {
   if (!state.recoveryVod || isMusicPlaying()) return;
+  if (state.playingTrailer) {
+    if (typeof stopPlayer === 'function') stopPlayer();
+    return;
+  }
   if (state._advancingVod) return;
   state._advancingVod = true;
   setTimeout(function() { state._advancingVod = false; }, 2000);
@@ -9179,7 +9553,9 @@ function revokePlayerAccess() {
   state.auth.password = '';
   delete state.auth.pendingActivationCode;
   delete state.auth.pendingActivationExpires;
+  state._explicitAuthRevoke = true;
   saveStorage();
+  state._explicitAuthRevoke = false;
   if (typeof clearChannelGridViewCache === 'function') clearChannelGridViewCache();
   renderPlaylistsView();
   openOptions();
@@ -9244,7 +9620,10 @@ function playItem(c, recovering) {
   state.recoveryLastPosition = -1;
 
   // Actualizar HUD e indicador de carga de inmediato (0ms) antes de detener/iniciar motores
-  if (state.currentSeries) {
+  if (c.isTrailer) {
+    $('player-title').textContent = (state.currentSeries ? (state.currentSeries.name + ' - ') : '') + 'Tráiler oficial';
+    $('player-epg-now').textContent = 'Tráiler (' + (c.group || (state.currentSeries && state.currentSeries.group) || 'Serie') + ')';
+  } else if (state.currentSeries) {
     $('player-title').textContent = state.currentSeries.name + ' - ' + (c.episodeTitle || c.name);
     $('player-epg-now').textContent = 'T' + (c.season || 1) + ' : E' + (c.episode || 1) + ' (' + (c.group || 'Serie') + ')';
   } else {
@@ -9295,13 +9674,15 @@ function playItem(c, recovering) {
   c._triedHtml5Proxy = false;
   c._triedHtml5Http = false;
   c._triedMusicProxy = false;
+  c._triedDropboxProxy = false;
   c._forceDirectAudio = false;
   c._fallbackInProgress = false;
   state.musicPlaybackFailed = false;
 
   // 1. Resolver URL de reproducción
-  var streamUrl = c.url || '';
+  var streamUrl = (typeof normalizeDropboxMediaUrl === 'function') ? normalizeDropboxMediaUrl(c.url || '') : (c.url || '');
   var isHttps = (streamUrl.indexOf('https://') === 0);
+  var isDropbox = (typeof isDropboxMediaUrl === 'function') && isDropboxMediaUrl(streamUrl);
   var isHls = (streamUrl.indexOf('.m3u8') !== -1 || streamUrl.indexOf('/chunks') !== -1 || streamUrl.indexOf('/playlist') !== -1);
   var isPageHttps = (window.location && window.location.protocol === 'https:');
   var playUrl = streamUrl;
@@ -9361,9 +9742,12 @@ function playItem(c, recovering) {
 
   // Proxy solo cuando es estrictamente indispensable:
   // Flujo HTTP dentro de página HTTPS (Mixed Content bloqueado por el navegador)
+  // o enlaces HTTPS de Dropbox en LG NetCast antiguo (TLS 1.0 Alert 70).
   var needsProxy = false;
   if (!isDirectCdn) {
     if (isPageHttps && streamUrl.indexOf('http://') === 0) {
+      needsProxy = true;
+    } else if (isLegacyNetcast && isDropbox) {
       needsProxy = true;
     }
   }
@@ -9383,8 +9767,10 @@ function playItem(c, recovering) {
       ext = '.avi';
     } else if (lowerUrl.indexOf('.mov') !== -1) {
       ext = '.mov';
+    } else if (isDropbox) {
+      ext = '.mp4';
     }
-    var proto = isPageHttps ? 'https:' : 'http:';
+    var proto = isLegacyNetcast ? 'http:' : (isPageHttps ? 'https:' : 'http:');
     var httpHost = (window.location && window.location.host && window.location.host.indexOf('teamg.store') !== -1)
       ? window.location.host
       : 'ott.teamg.store';
@@ -9803,6 +10189,11 @@ if (typeof window !== 'undefined') {
       _pendingYtVideoId = null;
       initYtPlayer(vid);
     }
+    if (_pendingTrailerYt) {
+      var pt = _pendingTrailerYt;
+      _pendingTrailerYt = null;
+      playYouTubeTrailerCandidate(pt.title, pt.videoIds, pt.idx, pt.gen);
+    }
   };
 }
 
@@ -10147,6 +10538,26 @@ function playHtml5(v, netcastObj, playUrl, streamUrl, c, androidFallbackEngine) 
   v.onerror = function() {
     if (!v.src || v.src === '' || v.src === window.location.href) return;
     if (tryAndroidHlsFallback()) return;
+    if (typeof isDropboxMediaUrl === 'function' && isDropboxMediaUrl(streamUrl) && c && !c._triedDropboxProxy) {
+      c._triedDropboxProxy = true;
+      var dbxUrl = normalizeDropboxMediaUrl(streamUrl);
+      var dbxExt = /\.mkv(?:[?#]|$)/i.test(dbxUrl) ? '.mkv'
+        : (/\.webm(?:[?#]|$)/i.test(dbxUrl) ? '.webm'
+        : (/\.mov(?:[?#]|$)/i.test(dbxUrl) ? '.mov' : '.mp4'));
+      var dbxProto = isLegacyNetcast ? 'http:' : (isPageHttps ? 'https:' : 'http:');
+      var dbxHost = (window.location && window.location.host && window.location.host.indexOf('teamg.store') !== -1)
+        ? window.location.host
+        : 'ott.teamg.store';
+      var dbxProxyUrl = dbxProto + '//' + dbxHost + '/api/ott/stream' + dbxExt + '?url=' + encodeURIComponent(dbxUrl);
+      if (typeof appendOttProxyAuth === 'function') dbxProxyUrl = appendOttProxyAuth(dbxProxyUrl);
+      v.src = dbxProxyUrl;
+      try {
+        v.load();
+        var pDbx = v.play();
+        if (pDbx && typeof pDbx.catch === 'function') pDbx.catch(function() {});
+      } catch (eDbx) {}
+      return;
+    }
     var isMusic = (streamUrl && streamUrl.indexOf('/api/ott/music/') !== -1) || (c && c.url && c.url.indexOf('/api/ott/music/') !== -1);
     if (isMusic && c && !c._triedMusicProxy) {
       c._triedMusicProxy = true;
@@ -10382,9 +10793,11 @@ function stopPlayer() {
   if (_pd) { _pd.classList.remove('open'); _pd.style.display = 'none'; }
   state.drawerOpen = false;
   hidePlayerOverlay();
+  var wasPlayingTrailer = !!state.playingTrailer;
+  state.playingTrailer = false;
   var hadVodProgressUpdate = !!state._vodProgressDirty;
   state._vodProgressDirty = false;
-  if (state.currentSeries && state.activeSeriesEpisodes && state.activeSeriesEpisodes.length > 0) {
+  if (state.currentSeries && (wasPlayingTrailer || (state.activeSeriesEpisodes && state.activeSeriesEpisodes.length > 0))) {
     state.screen = 'series-detail';
     var view = $('view-series-detail');
     if (view) view.style.display = 'block';
@@ -10490,34 +10903,11 @@ function handlePlayerNav(kc, eObj) {
   }
 
   // 3. Botones de adelantar y retroceder (Rewind / Fast Forward)
-  var isRewind = (kc === 412 || kc === 69 || (eObj && eObj.key === 'MediaRewind'));
-  var isForward = (kc === 417 || kc === 72 || (eObj && eObj.key === 'MediaFastForward'));
+  var isRewind = (kc === 412 || kc === 227 || kc === 69 || (eObj && (eObj.key === 'MediaRewind' || eObj.code === 'MediaRewind')));
+  var isForward = (kc === 417 || kc === 228 || kc === 72 || (eObj && (eObj.key === 'MediaFastForward' || eObj.code === 'MediaFastForward')));
   if (isRewind || isForward) {
-    if (state.musicYtActive) { seekRelative(isForward ? 30 : -15); return; }
-    if (window.TeamGNative && TeamGNative.active()) { seekRelative(isForward ? 30 : -15); return; }
-    var v = $('video-el');
-    var netcastObj = $('netcast-player');
-    var dur = state.activeDuration || (v && v.duration && isFinite(v.duration) ? v.duration : 0);
-    var step = isForward ? 30 : -15;
-
-    if (netcastObj && netcastObj.style.display !== 'none' && netcastObj.playTime > 0) {
-      try {
-        var curMs = netcastObj.playPosition || 0;
-        var newMs = Math.min(netcastObj.playTime, Math.max(0, curMs + step * 1000));
-        netcastObj.playPosition = newMs;
-        showToast((isForward ? '⏩ +30s' : '⏪ -15s') + ' (' + formatTime(newMs / 1000) + ')');
-        showPlayerOverlay();
-        return;
-      } catch (eN) {}
-    }
-
-    if (v && dur > 0) {
-      v.currentTime = Math.min(dur, Math.max(0, v.currentTime + step));
-      updateProgressDisplay(v);
-      showPlayerOverlay();
-      showToast((isForward ? '⏩ +30s' : '⏪ -15s') + ' (' + formatTime(v.currentTime) + ')');
-      return;
-    }
+    seekRelative(isForward ? 30 : -15);
+    return;
   }
 
   // 4. Si el HUD está oculto: ¡CUALQUIER TECLA LO DESPIERTA O NAVEGA VOD!
@@ -10870,12 +11260,14 @@ function onGlobalKeyDown(e) {
   if (isBackKey(kc, eObj)) {
     if (eObj.preventDefault) eObj.preventDefault();
     if (eObj.stopPropagation) eObj.stopPropagation();
+    if (state._lastPopBackAt && (now - state._lastPopBackAt) < 320) return false;
     var backHeld = state.backKeyHeld;
     state.backKeyHeld = true;
     clearTimeout(state.backKeyReleaseTimer);
     // NetCast may omit keyup/repeat. Keep a held press within one screen.
     state.backKeyReleaseTimer = setTimeout(function() { state.backKeyHeld = false; }, 500);
     if (backHeld) return false;
+    state._lastKeyBackAt = now;
   }
   if (eObj.repeat && isBackKey(kc, eObj)) {
     if (eObj.preventDefault) eObj.preventDefault();
@@ -10941,12 +11333,116 @@ if (document.addEventListener) {
   document.onkeydown = onGlobalKeyDown;
 }
 
+function shouldUseBrowserBackGuard() {
+  if (typeof window === 'undefined' || !window.history || typeof window.history.pushState !== 'function') return false;
+  var ua = (typeof navigator !== 'undefined' && navigator.userAgent) || '';
+  if (/NetCast|Tizen|Web0S|webOS|Maple|SmartHub/i.test(ua)) return false;
+  return true;
+}
 
+function armBrowserBackGuard() {
+  if (!shouldUseBrowserBackGuard()) return;
+  try {
+    var curState = window.history.state;
+    if (!curState || !curState.ottBackGuard) {
+      window.history.pushState({ ottBackGuard: 1 }, '', window.location.href);
+    }
+    state._backGuardArmed = true;
+  } catch (eHistArm) {}
+}
+
+function onBrowserPopState() {
+  if (!shouldUseBrowserBackGuard()) return;
+  if (state._allowBrowserExitOnce) {
+    state._allowBrowserExitOnce = false;
+    return;
+  }
+  var now = (new Date()).getTime();
+  if (state._lastKeyBackAt && (now - state._lastKeyBackAt) < 320) {
+    try {
+      window.history.pushState({ ottBackGuard: 1 }, '', window.location.href);
+      state._backGuardArmed = true;
+    } catch (eReArm1) {}
+    return;
+  }
+  state._lastPopBackAt = now;
+  goBackAction();
+  if (!state._allowBrowserExitOnce) {
+    try {
+      window.history.pushState({ ottBackGuard: 1 }, '', window.location.href);
+      state._backGuardArmed = true;
+    } catch (eReArm2) {}
+  }
+}
+
+function syncAuthOnPageResume() {
+  state._allowBrowserExitOnce = false;
+  armBrowserBackGuard();
+  if (state && state.auth && state.auth.token) return;
+  var foundToken = '';
+  var foundDeviceId = '';
+  var foundLogin = '';
+  try {
+    if (typeof localStorage !== 'undefined' && localStorage) {
+      var raw = localStorage.getItem('ott_auth');
+      if (raw) {
+        var parsed = JSON.parse(raw);
+        if (parsed && parsed.token) {
+          foundToken = String(parsed.token);
+          foundDeviceId = parsed.deviceId ? String(parsed.deviceId) : '';
+          foundLogin = parsed.login ? String(parsed.login) : '';
+        }
+      }
+    }
+  } catch (eResLs) {}
+  if (!foundToken) {
+    var ck = readAuthBackupCookie();
+    if (ck && ck.t && ck.d) {
+      foundToken = String(ck.t);
+      foundDeviceId = String(ck.d);
+      foundLogin = ck.l ? String(ck.l) : '';
+    }
+  }
+  if (foundToken) {
+    state.auth.token = foundToken;
+    if (foundDeviceId) state.auth.deviceId = foundDeviceId;
+    if (foundLogin) state.auth.login = foundLogin;
+    state.activationCode = '';
+    delete state.auth.pendingActivationCode;
+    delete state.auth.pendingActivationExpires;
+    stopActivationPolling();
+    saveStorage();
+    updateOptionsDisplay();
+    if (state.screen === 'options') {
+      closeOptions();
+    }
+    fetchFeed();
+  }
+}
+
+if (typeof window !== 'undefined' && window.addEventListener) {
+  window.addEventListener('popstate', onBrowserPopState, false);
+  window.addEventListener('pageshow', function(e) {
+    if (e && e.persisted) {
+      syncAuthOnPageResume();
+    } else {
+      armBrowserBackGuard();
+    }
+  }, false);
+}
+if (typeof document !== 'undefined' && document.addEventListener) {
+  document.addEventListener('visibilitychange', function() {
+    if (!document.hidden) {
+      syncAuthOnPageResume();
+    }
+  }, false);
+}
 
 /* ==========================================================================
    INICIALIZACIÓN
    ========================================================================== */
 loadStorage();
+armBrowserBackGuard();
 if (window.TeamGNative) TeamGNative.load(function() { updateOptionsDisplay(); });
 if (state.auth.token) {
   fetchFeed();
@@ -10993,7 +11489,12 @@ function reloadAppForce() {
   setTimeout(function() {
     var ts = Date.now();
     var cleanUrl = window.location.protocol + '//' + window.location.host + window.location.pathname;
-    window.location.href = cleanUrl + '?v=' + ts;
+    var nextUrl = cleanUrl + '?v=' + ts;
+    if (window.location && typeof window.location.replace === 'function') {
+      window.location.replace(nextUrl);
+    } else {
+      window.location.href = nextUrl;
+    }
   }, 350);
 }
 
