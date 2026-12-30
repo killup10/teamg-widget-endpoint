@@ -19,11 +19,11 @@ const SEVENZ_EXE = process.env.SEVENZ_PATH || 'C:\\Program Files\\7-Zip\\7z.exe'
 
 function isWindowsOnlineOnly(filePath) {
   if (process.platform !== 'win32') return false;
-  const escaped = String(filePath || '').replace(/'/g, "''");
-  const ps = `try { $a = [int](Get-Item -LiteralPath '${escaped}' -ErrorAction Stop).Attributes; if (($a -band 0x441000) -ne 0) { '1' } else { '0' } } catch { '1' }`;
+  const ps = `try { $a = [int](Get-Item -LiteralPath $env:TARGET_ITEM_PATH -ErrorAction Stop).Attributes; if (($a -band 0x441000) -ne 0) { '1' } else { '0' } } catch { '1' }`;
   const r = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], {
     encoding: 'utf8',
-    windowsHide: true
+    windowsHide: true,
+    env: { ...process.env, TARGET_ITEM_PATH: String(filePath || '') }
   });
   return String(r.stdout || '').trim() !== '0';
 }
@@ -74,7 +74,7 @@ function isFileUnlockedAndStable(filePath) {
     if (!fs.existsSync(filePath)) return false;
     const st1 = fs.statSync(filePath);
     if (st1.size < 100) return false;
-    const fd = fs.openSync(filePath, 'r+');
+    const fd = fs.openSync(filePath, 'r');
     fs.closeSync(fd);
     return true;
   } catch (_) {

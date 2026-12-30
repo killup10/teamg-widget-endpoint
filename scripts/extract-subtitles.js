@@ -159,22 +159,22 @@ function companionSubtitleExists(mkvPath) {
 
 function isWindowsOnlineOnly(filePath) {
   if (process.platform !== 'win32') return false;
-  const escaped = String(filePath || '').replace(/'/g, "''");
-  const ps = `try { $a = [int](Get-Item -LiteralPath '${escaped}' -ErrorAction Stop).Attributes; if (($a -band 0x441000) -ne 0) { '1' } else { '0' } } catch { '1' }`;
+  const ps = `try { $a = [int](Get-Item -LiteralPath $env:TARGET_ITEM_PATH -ErrorAction Stop).Attributes; if (($a -band 0x441000) -ne 0) { '1' } else { '0' } } catch { '1' }`;
   const r = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], {
     encoding: 'utf8',
-    windowsHide: true
+    windowsHide: true,
+    env: { ...process.env, TARGET_ITEM_PATH: String(filePath || '') }
   });
   return String(r.stdout || '').trim() !== '0';
 }
 
 function listLocalMkvFilesWindows(targetPath) {
-  const escaped = String(targetPath || '').replace(/'/g, "''");
-  const ps = `[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; Get-ChildItem -LiteralPath '${escaped}' -Recurse -File -Filter '*.mkv' -ErrorAction SilentlyContinue | Where-Object { (([int]$_.Attributes) -band 0x441000) -eq 0 } | ForEach-Object { $_.FullName }`;
+  const ps = `[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; Get-ChildItem -LiteralPath $env:TARGET_SCAN_DIR -Recurse -File -Filter '*.mkv' -ErrorAction SilentlyContinue | Where-Object { (([int]$_.Attributes) -band 0x441000) -eq 0 } | ForEach-Object { $_.FullName }`;
   const r = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], {
     encoding: 'utf8',
     maxBuffer: 32 * 1024 * 1024,
-    windowsHide: true
+    windowsHide: true,
+    env: { ...process.env, TARGET_SCAN_DIR: String(targetPath || '') }
   });
   if (r.status !== 0) return null;
   return String(r.stdout || '').split(/\r?\n/).map(s => s.trim()).filter(Boolean);
