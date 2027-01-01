@@ -3,9 +3,15 @@ const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
 const crypto = require('node:crypto');
+const http = require('node:http');
+const https = require('node:https');
 const { spawn, spawnSync } = require('node:child_process');
 const sessions = new Map(), codecs = new Map(), probes = new Map();
 const trackLists = new Map(), trackProbes = new Map(), remuxProcs = new Map();
+const bridgeTargets = new Map();
+let bridgeServer = null;
+let bridgePort = 0;
+let bridgeStarting = null;
 const MAX_ACTIVE_TRACK_PROBES = 2;
 const MAX_QUEUED_TRACK_PROBES = 8;
 let activeTrackProbesCount = 0;
@@ -156,6 +162,127 @@ function parseAudioTracksFromStderr(stderr) {
   }
   return { audioTracks, duration };
 }
+function ensureLocalBridge() {
+  if (bridgeServer && bridgePort) return Promise.resolve(bridgePort);
+  if (bridgeStarting) return bridgeStarting;
+  bridgeStarting = new Promise((resolve, reject) => {
+    const srv = http.createServer((req, res) => {
+      const id = String(req.url || '').split('?')[0].replace(/^\/+/, '');
+      const entry = bridgeTargets.get(id);
+      if (!entry || Date.now() > entry.expiresAt) {
+        bridgeTargets.delete(id);
+        res.writeHead(404);
+        return res.end();
+      }
+      const method = (req.method === 'HEAD') ? 'HEAD' : 'GET';
+      const fwdHeaders = {
+        'User-Agent': 'Mozilla/5.0 (SmartTV; NetCast) AppleWebKit/534.34',
+        Accept: '*/*'
+      };
+      if (req.headers && req.headers.range) fwdHeaders.Range = req.headers.range;
+      let upReq = null, upRes = null, finished = false;
+      const abortUpstream = () => {
+        if (finished) return;
+        finished = true;
+        if (upRes) try { upRes.destroy(); } catch {}
+        if (upReq) try { upReq.destroy(); } catch {}
+      };
+      res.on('close', () => {
+        if (!res.writableFinished) abortUpstream();
+      });
+      const forward = (targetUrl, redirectsLeft, allowInsecureTls) => {
+        if (finished || res.destroyed) return;
+        let parsed;
+        try {
+          validUrl(targetUrl);
+          parsed = new URL(targetUrl);
+        } catch {
+          if (!res.headersSent) res.writeHead(400);
+          return res.end();
+        }
+        const ottApi = require('./ott-api');
+        ottApi.assertSafeRemoteUrl(targetUrl).then(() => {
+          if (finished || res.destroyed) return;
+          const mod = parsed.protocol === 'https:' ? https : http;
+          upReq = mod.request(targetUrl, {
+            method,
+            headers: fwdHeaders,
+            lookup: ottApi.safeDnsLookup,
+            rejectUnauthorized: !allowInsecureTls,
+            timeout: 15000
+          }, (upstream) => {
+            upRes = upstream;
+            if (upstream.statusCode >= 300 && upstream.statusCode < 400 && upstream.headers.location && redirectsLeft > 0) {
+              const nextUrl = new URL(upstream.headers.location, targetUrl).toString();
+              upstream.resume();
+              return forward(nextUrl, redirectsLeft - 1, allowInsecureTls);
+            }
+            const outHeaders = {};
+            for (const h of ['content-type', 'content-length', 'content-range', 'accept-ranges']) {
+              if (upstream.headers[h] != null) outHeaders[h] = upstream.headers[h];
+            }
+            if (!res.headersSent) res.writeHead(upstream.statusCode || 200, outHeaders);
+            if (method === 'HEAD') {
+              finished = true;
+              upstream.resume();
+              return res.end();
+            }
+            upstream.on('error', () => { if (!res.writableEnded) try { res.end(); } catch {} });
+            upstream.on('end', () => { finished = true; });
+            upstream.pipe(res);
+          });
+          upReq.on('timeout', () => {
+            try { upReq.destroy(new Error('Upstream timeout')); } catch {}
+          });
+          upReq.on('error', (err) => {
+            const code = String((err && err.code) || '');
+            if (!allowInsecureTls && process.env.STRICT_UPSTREAM_TLS !== '1' &&
+                (code === 'CERT_HAS_EXPIRED' || code === 'DEPTH_ZERO_SELF_SIGNED_CERT' || code === 'UNABLE_TO_VERIFY_LEAF_SIGNATURE' || code === 'ERR_TLS_CERT_ALTNAME_INVALID')) {
+              return forward(targetUrl, redirectsLeft, true);
+            }
+            if (!res.headersSent) res.writeHead(502);
+            if (!res.writableEnded) try { res.end(); } catch {}
+          });
+          upReq.end();
+        }).catch(() => {
+          if (!res.headersSent) res.writeHead(403);
+          if (!res.writableEnded) try { res.end(); } catch {}
+        });
+      };
+      forward(entry.url, 5, false);
+    });
+    srv.on('error', (err) => {
+      bridgeStarting = null;
+      reject(err);
+    });
+    srv.listen(0, '127.0.0.1', () => {
+      const addr = srv.address();
+      bridgeServer = srv;
+      bridgePort = addr && addr.port ? addr.port : 0;
+      bridgeStarting = null;
+      if (srv.unref) srv.unref();
+      resolve(bridgePort);
+    });
+  });
+  return bridgeStarting;
+}
+async function acquireBridgeUrl(targetUrl, ttlMs = 30000) {
+  // M3U8 playlists contain relative segment URLs that FFmpeg must resolve against the upstream base URL.
+  if (/\.m3u8(?:[?#]|$)/i.test(String(targetUrl || ''))) {
+    return { url: targetUrl, release: () => {} };
+  }
+  const port = await ensureLocalBridge();
+  const id = crypto.randomBytes(16).toString('hex');
+  const now = Date.now();
+  for (const [k, v] of bridgeTargets.entries()) {
+    if (!v || now > v.expiresAt) bridgeTargets.delete(k);
+  }
+  bridgeTargets.set(id, { url: targetUrl, expiresAt: now + Math.max(5000, ttlMs) });
+  return {
+    url: 'http://127.0.0.1:' + port + '/' + id,
+    release: () => { bridgeTargets.delete(id); }
+  };
+}
 async function probeTracks(rawUrl) {
   const url = unwrapStreamUrl(rawUrl);
   validUrl(url);
@@ -167,6 +294,7 @@ async function probeTracks(rawUrl) {
   if (trackProbes.has(url)) return trackProbes.get(url);
   const pending = (async () => {
     const releaseSlot = await acquireTrackProbeSlot(6000);
+    const bridged = await acquireBridgeUrl(url, 15000);
     try {
       return await new Promise((resolve, reject) => {
         let stderr = '', timedOut = false;
@@ -176,7 +304,7 @@ async function probeTracks(rawUrl) {
           '-rw_timeout', '8000000',
           '-protocol_whitelist', 'http,https,tcp,tls,crypto',
           '-analyzeduration', '3000000', '-probesize', '3000000',
-          '-i', url
+          '-i', bridged.url
         ], { windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'] });
         const timer = setTimeout(() => { timedOut = true; child.kill('SIGKILL'); }, 8000);
         child.stderr.on('data', chunk => { stderr = (stderr + chunk).slice(-65536); });
@@ -199,6 +327,7 @@ async function probeTracks(rawUrl) {
         });
       });
     } finally {
+      bridged.release();
       releaseSlot();
     }
   })().finally(() => trackProbes.delete(url));
@@ -234,8 +363,13 @@ function streamAudioTrack(req, res, rawUrl, query = {}) {
     res.writeHead(200, headers);
     return res.end();
   }
-  require('./ott-api').assertSafeRemoteUrl(url).then(() => {
+  require('./ott-api').assertSafeRemoteUrl(url).then(async () => {
     if (res.writableEnded || res.destroyed) return;
+    const bridged = await acquireBridgeUrl(url, MAX_VOD_REMUX_MS);
+    if (res.writableEnded || res.destroyed) {
+      bridged.release();
+      return;
+    }
     const audioIdx = Math.max(0, parseInt(query.audioTrack, 10) || 0);
     const startSec = Math.max(0, Number(query.start) || 0);
     const ffArgs = [
@@ -251,7 +385,7 @@ function streamAudioTrack(req, res, rawUrl, query = {}) {
       ffArgs.push('-ss', String(startSec), '-noaccurate_seek');
     }
     ffArgs.push(
-      '-i', url,
+      '-i', bridged.url,
       '-map', '0:v:0',
       '-map', '0:a:' + audioIdx,
       '-c:v', 'copy',
@@ -275,6 +409,7 @@ function streamAudioTrack(req, res, rawUrl, query = {}) {
       }
     }
     if (remuxProcs.size >= MAX_SESSIONS * 2) {
+      bridged.release();
       res.writeHead(503, { 'Content-Type': 'text/plain; charset=utf-8', 'Access-Control-Allow-Origin': '*' });
       return res.end('Conversión de audio ocupada temporalmente');
     }
@@ -289,6 +424,7 @@ function streamAudioTrack(req, res, rawUrl, query = {}) {
       if (procState.closed) return;
       procState.closed = true;
       clearInterval(idleWatchdog);
+      bridged.release();
       if (remuxProcs.get(clientKey) === procState) remuxProcs.delete(clientKey);
       if (child.exitCode === null) {
         try { child.kill('SIGKILL'); } catch {}
@@ -359,21 +495,28 @@ async function probe(rawUrl) {
   if (previous && Date.now() - previous.ts < 10 * 60 * 1000) return previous.codec;
   if (probes.has(url)) return probes.get(url);
   if (probes.size >= 2) throw new Error('Comprobación de audio ocupada. Intenta nuevamente.');
-  const pending = new Promise((resolve, reject) => {
-    let stderr = '', timedOut = false;
-    const child = spawn(bin(), inputArgs(url).concat(['-map', '0:a:0', '-c:a', 'copy', '-t', '0', '-f', 'null', '-']), { windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'] });
-    const timer = setTimeout(() => { timedOut = true; child.kill('SIGKILL'); }, 8000);
-    child.stderr.on('data', chunk => { stderr = (stderr + chunk).slice(-32768); });
-    child.on('error', () => { clearTimeout(timer); reject(new Error('Motor de conversión de audio no disponible')); });
-    child.on('close', () => {
-      clearTimeout(timer);
-      const match = stderr.match(/Audio:\s*([a-z0-9_]+)/i);
-      if (!match) return reject(new Error(timedOut ? 'La fuente no respondió al comprobar el audio' : 'No se pudo identificar el audio de la señal'));
-      const codec = match[1].toLowerCase();
-      if (codecs.size >= 256) codecs.delete(codecs.keys().next().value);
-      codecs.set(url, { codec, ts: Date.now() }); resolve(codec);
-    });
-  }).finally(() => probes.delete(url));
+  const pending = (async () => {
+    const bridged = await acquireBridgeUrl(url, 15000);
+    try {
+      return await new Promise((resolve, reject) => {
+        let stderr = '', timedOut = false;
+        const child = spawn(bin(), inputArgs(bridged.url).concat(['-map', '0:a:0', '-c:a', 'copy', '-t', '0', '-f', 'null', '-']), { windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'] });
+        const timer = setTimeout(() => { timedOut = true; child.kill('SIGKILL'); }, 8000);
+        child.stderr.on('data', chunk => { stderr = (stderr + chunk).slice(-32768); });
+        child.on('error', () => { clearTimeout(timer); reject(new Error('Motor de conversión de audio no disponible')); });
+        child.on('close', () => {
+          clearTimeout(timer);
+          const match = stderr.match(/Audio:\s*([a-z0-9_]+)/i);
+          if (!match) return reject(new Error(timedOut ? 'La fuente no respondió al comprobar el audio' : 'No se pudo identificar el audio de la señal'));
+          const codec = match[1].toLowerCase();
+          if (codecs.size >= 256) codecs.delete(codecs.keys().next().value);
+          codecs.set(url, { codec, ts: Date.now() }); resolve(codec);
+        });
+      });
+    } finally {
+      bridged.release();
+    }
+  })().finally(() => probes.delete(url));
   probes.set(url, pending);
   return pending;
 }
