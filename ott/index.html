@@ -7930,7 +7930,7 @@ function handleMainNav(kc, eObj) {
         return;
       }
     } else {
-      function isTopBtnVisible(idx) {
+      var isTopBtnVisible = function(idx) {
         var groups = [$('groupBtnRefresh'), $('groupBtnEdit'), $('groupBtnSettings'), $('groupBtnClose')];
         var btns = [$('btnRefresh'), $('btnEdit'), $('btnSettings'), $('btnClose')];
         var g = groups[idx], b = btns[idx];
@@ -7938,7 +7938,7 @@ function handleMainNav(kc, eObj) {
         if (g && g.style && g.style.display === 'none') return false;
         if (b.style && b.style.display === 'none') return false;
         return b.offsetParent !== null || (g && g.offsetParent !== null);
-      }
+      };
       if (kc === KEY.LEFT) {
         var nextL = state.topIconIdx - 1;
         while (nextL >= 0 && !isTopBtnVisible(nextL)) nextL--;
